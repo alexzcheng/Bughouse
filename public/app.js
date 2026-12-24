@@ -1,6 +1,7 @@
 import { installPieces, pieceClass } from "/pieces.js";
 import { BoardView, NAME, INDEX, START } from "/board.js";
 import { play, isMuted, setMuted } from "/sound.js";
+import { RULES, houseRules } from "/rules.js";
 
 installPieces();
 const $ = (id) => document.getElementById(id);
@@ -16,6 +17,9 @@ const store = (area, k, v) => {
   } catch { return null; }
 };
 
+// Personal display choices, kept in this browser.
+const prefs = { dots: true, ...JSON.parse(store(localStorage, "prefs") || "{}") };
+
 // h("div.a.b", {onclick, ...}, child, child)
 function h(spec, props, ...kids) {
   const [tag, ...cls] = spec.split(".");
@@ -27,7 +31,7 @@ function h(spec, props, ...kids) {
     else if (k in el && k !== "list") el[k] = v;
     else el.setAttribute(k, v === true ? "" : v);
   }
-  el.append(...kids.flat().filter((c) => c !== null && c !== undefined && c !== false));
+  el.append(...kids.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false));
   return el;
 }
 // Rebuild a container only when what it shows has changed.
@@ -108,7 +112,7 @@ function receive(m) {
   }
 }
 function exitRoom(clearPath) {
-  S = null; code = null; act.reset();
+  S = null; code = null; act.reset(); $("dialog").close();
   if (clearPath) history.pushState(null, "", "/");
   showHome(); send({ t: "rooms" });
 }
@@ -187,6 +191,8 @@ const signals = h("div.signals", null,
   h("div.need", null, h("span", null, "I need"), TYPES.map((t) => h("button", { "aria-label": "Ask your partner for a " + WORD[t], onclick: () => say(`I need a ${WORD[t]}`) }, h("div.pc.w" + t)))),
   h("div.says", null, SAYS.map((s) => h("button", { onclick: () => say(s) }, s))));
 cols[1].el.append(signals);
+const steal = h("div.steal", { hidden: true, role: "status" }, "Take a piece");
+cols[1].view.el.append(steal);
 const say = (text) => send({ t: "chat", team: true, text });
 
 const card = h("div.card"), foot = h("div.row");
@@ -231,8 +237,10 @@ function clockText(ms) {
 const act = {
   sel: null,        // {from} or {drop}
   pre: null,        // {from|drop, to}
-  drag: null, promo: null, lowAt: null,
-  reset() { this.sel = this.pre = null; this.cancelDrag(); this.closePromo(); },
+  steal: null,      // {from, to}: promoting, choosing a piece on the other board
+  promo: null,      // the piece picker, for normal promotion
+  drag: null, lowAt: null,
+  reset() { this.sel = this.pre = this.steal = null; this.cancelDrag(); this.closePromo(); },
   ctx() {
     if (!S) return null;
     const t = viewTable(), seat = mySeat(t);
@@ -248,25 +256,62 @@ const act = {
     this.sel = null;
     if (!x.turn) { this.pre = { ...sel, to }; return render(); }
     const opts = this.options(x, sel, to);
-    if (opts.length > 1) this.askPromo(x, sel, to);
+    if (opts.length > 1 && x.g.rules.steal) this.steal = { from: sel.from, to };
+    else if (opts.length > 1) this.askPromo(x, sel, to);
     else if (opts.length) this.commit(x, opts[0]);
+    else this.explain(x, sel, to);
     render();
+  },
+  askPromo(x, sel, to) {
+    this.closePromo();
+    const v = cols[0].view, [cx, cy] = v.xy(to);
+    this.promo = h("div.promo", { onpointerdown: (e) => e.stopPropagation() }, ["Q", "N", "R", "B"].map((k) =>
+      h("button.pc." + (x.c ? "b" : "w") + k, { "aria-label": "Promote to " + WORD[k], onclick: () => {
+        this.closePromo();
+        const now = this.ctx(), mv = NAME(sel.from) + NAME(to) + k.toLowerCase();
+        if (now?.turn && now.g.legal.includes(mv)) this.commit(now, mv);
+        render();
+      } })));
+    this.promo.style.left = cx * 12.5 + "%";
+    this.promo.style[cy === 0 ? "top" : "bottom"] = 0;
+    v.el.append(this.promo);
+  },
+  closePromo() { this.promo?.remove(); this.promo = null; },
+  // Say why, when a move fails for a reason that isn't plain from the board.
+  explain(x, sel, to) {
+    if (x.bd.check !== null) return;
+    const rank = x.c ? 8 - (to >> 3) : (to >> 3) + 1;
+    if (!sel.drop) {
+      const near = Math.abs((sel.from & 7) - (to & 7)) <= 1 && Math.abs((sel.from >> 3) - (to >> 3)) === 1;
+      if (x.g.rules.steal && rank === 8 && near && x.bd.pos[sel.from].toUpperCase() === "P" && !x.g.legal.some((m) => m.length > 5)) toast("No piece to take on the other board yet");
+    } else if (x.bd.pos[to] !== ".") return;
+    else if (sel.drop === "P" && (rank === 1 || rank === 8)) toast("Pawns can't go on the first or last rank");
+    else if (sel.drop !== "P" && rank === 8 && !x.g.rules.backRank) toast("Drops on the opponent's back rank are off");
+    else toast("Drop checkmate is off");
   },
   commit(x, mv) {
     send({ t: "move", m: mv });
     // Show it straight away; the server's next state confirms or reverts it.
+    this.steal = null;
     const { bd, c, g, b } = x, pos = [...bd.pos], to = INDEX(mv.slice(2, 4));
     const mineLeft = clockOf(g, b, c)[0], took = pos[to] !== ".";
     if (mv[1] === "@") { pos[to] = c ? mv[0].toLowerCase() : mv[0]; bd.pockets[c][mv[0]]--; bd.last = [null, to]; }
     else {
       const from = INDEX(mv), ch = pos[from];
       pos[to] = mv[4] ? (c ? mv[4] : mv[4].toUpperCase()) : ch; pos[from] = "."; bd.last = [from, to];
+      const kept = bd.promoted.includes(from) || mv.length === 5;
+      bd.promoted = bd.promoted.filter((s) => s !== from && s !== to);
+      if (kept) bd.promoted.push(to);
       if (ch.toUpperCase() === "K" && Math.abs(to - from) === 2) {
         const [rf, rt] = to > from ? [from + 3, from + 1] : [from - 4, from - 1];
         pos[rt] = pos[rf]; pos[rf] = ".";
       }
     }
-    bd.pos = pos.join(""); bd.turn = 1 - c; bd.check = null; bd.stuck = false; g.legal = [];
+    if (mv.length > 5) {
+      const o = g.boards[1 - b], s = INDEX(mv.slice(5));
+      o.pos = o.pos.slice(0, s) + "." + o.pos.slice(s + 1); o.pockets[c].P++; o.stolen = s;
+    }
+    bd.pos = pos.join(""); bd.stolen = null; bd.turn = 1 - c; bd.check = null; bd.stuck = false; g.legal = [];
     bd.clocks[c] = mineLeft; bd.clocks[1 - c] += Math.max(0, elapsed() - g.startsIn);
     bd.shown = true;
     play(mv[1] === "@" ? "drop" : took ? "capture" : "move");
@@ -276,24 +321,9 @@ const act = {
     if (!x || !x.turn || !this.pre) return;
     const p = this.pre; this.pre = null;
     const m = this.options(x, p, p.to);
-    if (m.length) this.commit(x, m.find((o) => o[4] === "q") || m[0]);
+    // A queued promotion takes the best piece there is.
+    if (m.length) this.commit(x, m.sort((a, z) => "qrbn".indexOf(a[4]) - "qrbn".indexOf(z[4]))[0]);
   },
-  askPromo(x, sel, to) {
-    this.closePromo();
-    const v = cols[0].view, [cx, cy] = v.xy(to);
-    this.promo = h("div.promo", { onpointerdown: (e) => e.stopPropagation() }, ["q", "n", "r", "b"].map((k) =>
-      h("button.pc." + (x.c ? "b" : "w") + k.toUpperCase(), { "aria-label": "Promote to " + WORD[k.toUpperCase()], onclick: () => {
-        this.closePromo();
-        const now = this.ctx(), mv = NAME(sel.from) + NAME(to) + k;
-        if (now?.turn && now.g.legal.includes(mv)) this.commit(now, mv);
-        render();
-      } })));
-    this.promo.style.left = cx * 12.5 + "%";
-    this.promo.style[cy === 0 ? "top" : "bottom"] = 0;
-    v.el.append(this.promo);
-  },
-  closePromo() { this.promo?.remove(); this.promo = null; },
-
   boardDown(e) {
     const x = this.ctx();
     if (!x) return;
@@ -301,7 +331,7 @@ const act = {
     if (e.button === 2) { this.reset(); return render(); }
     if (e.button) return;
     const s = cols[0].view.squareAt(e.clientX, e.clientY);
-    if (this.promo) { this.closePromo(); this.sel = null; return render(); }
+    if (this.steal || this.promo) { this.closePromo(); this.steal = this.sel = null; return render(); }
     if (s === null) return;
     const mine = this.own(x, x.bd.pos[s]);
     if (this.sel && this.sel.from !== s && !mine) return this.attempt(x, this.sel, s);
@@ -313,7 +343,7 @@ const act = {
     const x = this.ctx();
     if (!x || e.button || x.bd.pockets[x.c][type] < 1) return;
     e.preventDefault();
-    this.pre = null; this.closePromo();
+    this.pre = this.steal = null; this.closePromo();
     this.startDrag(e, { drop: type }, this.sel?.drop === type);
   },
   startDrag(e, sel, was) {
@@ -339,26 +369,27 @@ const act = {
   dragEnd(e) {
     const d = this.drag;
     if (!d || e.pointerId !== d.id) return;
-    const x = this.ctx(), s = cols[0].view.squareAt(e.clientX, e.clientY);
-    this.cancelDrag(true);
-    if (!d.moved) { if (d.was) this.sel = null; return render(); }
-    if (x && s !== null && s !== d.sel.from) {
-      const empty = x.bd.pos[s] === ".";
-      if (!d.sel.drop || empty || !x.turn) return this.attempt(x, d.sel, s);
-    }
-    this.sel = null;
+    const x = this.ctx(), v = cols[0].view, s = v.squareAt(e.clientX, e.clientY);
+    d.ghost?.remove(); this.drag = null;
+    if (!d.moved) { if (d.was) this.sel = null; }
+    // The move is played while the piece is still in hand, so it lands where it
+    // was let go. endDrag() then only returns pieces that did not move.
+    else if (x && s !== null && s !== d.sel.from && (!d.sel.drop || !x.turn || x.bd.pos[s] === ".")) this.attempt(x, d.sel, s);
+    else this.sel = null;
+    v.endDrag();
     render();
   },
   cancelDrag() {
     this.drag?.ghost?.remove(); this.drag = null;
-    cols[0].view.endDrag(true);
+    cols[0].view.endDrag();
   },
   marks(x) {
     const out = [];
+    if (this.steal) out.push([this.steal.from, "hl"], [this.steal.to, "take"]);
     if (this.pre) { out.push([this.pre.to, "pre"]); if (!this.pre.drop) out.push([this.pre.from, "pre"]); }
     if (this.sel) {
       if (this.sel.from !== undefined) out.push([this.sel.from, "hl"]);
-      if (x.turn) {
+      if (x.turn && prefs.dots) {
         const head = this.sel.drop ? this.sel.drop + "@" : NAME(this.sel.from), seen = new Set();
         for (const m of x.g.legal) if (m.startsWith(head)) seen.add(INDEX(m.slice(2, 4)));
         for (const s of seen) out.push([s, x.bd.pos[s] === "." ? "dot" : "ring"]);
@@ -369,6 +400,15 @@ const act = {
   },
 };
 cols[0].view.el.addEventListener("pointerdown", (e) => act.boardDown(e));
+// Promoting: pick the piece straight off the partner's board.
+cols[1].view.el.addEventListener("pointerdown", (e) => {
+  const x = act.ctx();
+  if (!act.steal || !x?.turn || e.button) return;
+  e.preventDefault();
+  const s = cols[1].view.squareAt(e.clientX, e.clientY);
+  const mv = act.options(x, act.steal, act.steal.to).find((m) => INDEX(m.slice(5)) === s);
+  if (mv) { act.commit(x, mv); render(); }
+});
 cols[0].view.el.addEventListener("contextmenu", (e) => { if (act.ctx()) e.preventDefault(); });
 addEventListener("pointermove", (e) => act.dragMove(e));
 addEventListener("pointerup", (e) => act.dragEnd(e));
@@ -406,6 +446,10 @@ function react(prev) {
     const x = act.ctx();
     if (x && act.sel?.from !== undefined && !act.own(x, x.bd.pos[act.sel.from])) { act.cancelDrag(); act.sel = null; }
     if (act.promo && !x?.turn) act.closePromo();
+    // The choice of pieces changes as the other board moves on.
+    if (act.steal && !(x?.turn && act.options(x, act.steal, act.steal.to).length)) { act.steal = null; if (x?.turn) toast("Nothing left to take"); }
+    const lost = og.boards[near].stolen === null && g.boards[near].stolen !== null;
+    if (lost) toast(`An opponent promoted and took your ${WORD[og.boards[near].pos[g.boards[near].stolen].toUpperCase()] || "piece"}. You get their pawn.`);
   }
   if (g.result && !og.result) {
     act.reset();
@@ -433,7 +477,7 @@ function render() {
   $("room").classList.toggle("playing", playing);
   const team = playing ? TEAM[seat] : 0, left = playing ? seat >> 1 : 0;
   $("code").hidden = $("leave").hidden = false;
-  $("code").textContent = `Room ${S.code} · Copy link`;
+  fill($("code"), S.code, () => [`Room ${S.code}`, h("span", null, " · Copy link")]);
 
   cols.forEach((col, i) => {
     const b = i ? 1 - left : left, bottom = TEAM[b * 2] === team ? 0 : 1, bd = g?.boards[b];
@@ -443,16 +487,21 @@ function render() {
     const x = i === 0 ? act.ctx() : null, marks = [];
     if (bd?.last) for (const s of bd.last) if (s !== null) marks.push([s, "hl"]);
     if (bd && bd.check !== null) marks.push([bd.check, "chk"]);
+    if (bd && bd.stolen !== null) marks.push([bd.stolen, "stolen"]);
     if (x) marks.push(...act.marks(x));
+    if (i === 1 && act.steal && act.ctx()) for (const m of act.options(act.ctx(), act.steal, act.steal.to)) marks.push([INDEX(m.slice(5)), "take"]);
     col.view.setMarks(marks);
     col.view.el.classList.toggle("live", !!x); col.view.el.classList.toggle("mine", !!x);
     for (const pos of [0, 1]) renderBar(col.bars[pos], t, b, pos ? bottom : 1 - bottom, i === 0 && playing && pos === 1);
   });
+  cols[1].view.el.classList.toggle("choose", !!act.steal);
+  steal.hidden = !act.steal;
   signals.hidden = !playing || t.state !== "live";
   renderOverlay(t, seat);
   renderCard(t, seat);
   renderFeed(t, seat);
   renderFoot(t, seat);
+  renderSettings();
   tickClocks();
   const x = act.ctx();
   document.title = x?.turn ? "Your move · Bughouse" : `Room ${S.code} · Bughouse`;
@@ -526,13 +575,14 @@ function renderOverlay(t, seat) {
 function renderCard(t, seat) {
   if (t.state === "lobby") {
     const open = t.seats.filter((s) => !s).length, ready = t.seats.every((s) => s && canPlay(s));
-    return fill(card, ["lobby", S.tc, S.host, open, ready, S.queue, S.players, t.seats], () => h("div.stack", null,
+    return fill(card, ["lobby", S.tc, S.rules, S.host, open, ready, S.queue, S.players, t.seats], () => h("div.stack", null,
       h("h2", null, "Set up the game"),
       h("div", null, h("span.lab", null, "Invite people with this link"),
         h("div.row", null, h("input.field", { readOnly: true, value: location.origin + "/r/" + S.code, "aria-label": "Invite link", onfocus: (e) => e.target.select() }),
           h("button.btn.small", { style: "flex:none", onclick: copyLink }, "Copy"))),
       h("div", null, h("span.lab", null, "Minutes + seconds per move"),
         h("div.seg", null, TCS.map((tc) => h("button", { disabled: !isHost(), "aria-pressed": String(tc === S.tc), onclick: () => send({ t: "tc", tc }) }, tc)))),
+      h("div", null, ruleSwitches()),
       isHost() ? [h("div.row", null,
         h("button.btn", { onclick: () => send({ t: "bot" }) }, "Add a bot"),
         h("button.btn", { onclick: () => send({ t: "shuffle" }) }, "Shuffle teams")),
@@ -543,7 +593,7 @@ function renderCard(t, seat) {
   }
   const total = Object.keys(S.players).filter(canPlay).length, me = P(S.you);
   const open = t.state === "break" && ui.dismissed === t.id + "/" + t.number;
-  fill(card, [t.id, t.champs, t.streak, t.state, S.queue, S.players, S.host, open, S.tables.map((o) => [o.id, o.next, o.state])], () => [
+  fill(card, [t.id, t.game?.rules, t.champs, t.streak, t.state, S.queue, S.players, S.host, open, S.tables.map((o) => [o.id, o.next, o.state])], () => [
     S.tables.length > 1 && h("div.tabs", null, S.tables.map((o) => h("button", { "aria-pressed": String(o.id === t.id), disabled: seat >= 0 && t.state === "live",
       onclick: () => { ui.table = o.id; render(); } }, `Table ${S.tables.indexOf(o) + 1}`))),
     h("h2", null, "King of the hill", open && h("small", { "data-count": "Next game in " })),
@@ -551,6 +601,7 @@ function renderCard(t, seat) {
       h("small", null, t.streak > 1 ? `${t.streak} wins in a row` : t.streak ? "1 win" : "Holding the table")))
       : h("div.quiet", null, "Winners of this game stay on."),
     S.queue.length > 0 && queueList(),
+    t.game && houseRules(t.game.rules).length > 0 && h("div.house", null, h("b", null, "House rules: "), houseRules(t.game.rules).join(", ")),
     isHost() && total === 7 && S.tables.length === 1 && h("div.stack", null,
       h("div.quiet", { style: "margin-top:10px" }, "With seven people, someone has to wait two games. A bot makes eight, so a second table opens."),
       h("button.btn.small", { onclick: () => send({ t: "bot" }) }, "Add a bot")),
@@ -580,15 +631,16 @@ function renderFeed(t, seat) {
   teamBtn.title = "Switch who sees your message";
   const stick = feedBody.scrollHeight - feedBody.scrollTop - feedBody.clientHeight < 60 || feedBody._tab !== ui.tab;
   const before = feedBody._key;
+  // Each move list keeps its own place, and follows the game unless scrolled up.
+  const spots = [...feedBody.querySelectorAll(".moves")].map((m) => m.scrollHeight - m.scrollTop - m.clientHeight < 30 ? null : m.scrollTop);
   if (ui.tab === "Chat") fill(feedBody, ["chat", feedVersion], () => chat.map((m) => m.from
     ? h("p.msg", null, m.team && h("span.to", null, "Partner"), h("b", null, m.from + ": "), m.text) : h("p.msg.sys", null, m.text)));
-  else if (ui.tab === "Moves") fill(feedBody, ["moves", t.id, t.number, seat, t.game?.boards.map((b) => b.moves.length)], () => t.game
-    ? cols.map((_, i) => {
-      const { b } = layout[i], mv = t.game.boards[b].moves, out = [h("h3", null, seat >= 0 ? (i ? "Partner's board" : "Your board") : `Board ${b + 1}`)];
-      for (let k = 0; k < mv.length; k += 2) out.push(h("span", null, k / 2 + 1 + "."), h(k === mv.length - 1 ? "b.new" : "b", null, mv[k]), h(k + 1 === mv.length - 1 ? "b.new" : "b", null, mv[k + 1] || ""));
-      if (!mv.length) out.push(h("span", { style: "grid-column:1/-1" }, "No moves yet"));
-      return h("div.moves", null, out);
-    }) : h("div.quiet", null, "Moves show up here once a game starts."));
+  else if (ui.tab === "Moves") fill(feedBody, ["moves", t.id, t.number, seat, S.players, t.game?.boards.map((b) => b.moves.length)], () => t.game
+    ? h("div.boards", null, cols.map((_, i) => {
+      const { b } = layout[i], mv = t.game.boards[b].moves, rows = [];
+      for (let k = 0; k < mv.length; k += 2) rows.push(h("span", null, k / 2 + 1), h(k === mv.length - 1 ? "b.new" : "b", null, mv[k]), h(k + 1 === mv.length - 1 ? "b.new" : "b", null, mv[k + 1] || ""));
+      return h("section", null, h("h3", null, seat >= 0 ? (i ? "Partner" : "You") : `Board ${b + 1}`), h("div.moves", null, rows));
+    })) : h("div.quiet", null, "No moves yet."));
   else fill(feedBody, ["players", S.players, S.host, S.tables.map((o) => [o.state, o.seats])], () => Object.entries(S.players)
     .sort(([, a], [, b]) => b.wins - a.wins || a.losses - b.losses)
     .map(([id, p]) => h("div.person", null, avatar(p, id),
@@ -598,6 +650,8 @@ function renderFeed(t, seat) {
       h("span.score", null, `${p.wins}–${p.losses}`),
       isHost() && id !== S.you && h("button.kick", { onclick: () => send({ t: "kick", id }) }, "Remove"))));
   if (feedBody._key !== before && stick && ui.tab !== "Players") feedBody.scrollTop = feedBody.scrollHeight;
+  if (feedBody._key !== before) feedBody.querySelectorAll(".moves").forEach((m, i) => { m.scrollTop = spots[i] ?? m.scrollHeight; });
+  feedBody.classList.toggle("split", ui.tab === "Moves" && !!t.game);
   feedBody._tab = ui.tab;
 }
 
@@ -638,6 +692,26 @@ function tickClocks() {
     el.textContent = el.dataset.count + Math.max(0, Math.ceil((t.nextIn - elapsed()) / 1000));
 }
 setInterval(tickClocks, 80);
+
+// ---- settings ---------------------------------------------------------------
+const dialog = $("dialog");
+const toggle = (label, text, on, change, disabled) => h("label.toggle", null, h("span", null, label, h("small", null, text)),
+  h("input.switch", { type: "checkbox", role: "switch", checked: on, disabled, onchange: (e) => change(e.target.checked) }));
+const ruleSwitches = () => RULES.map(([k, label, text]) => toggle(label, text, S.rules[k], (on) => send({ t: "rules", set: { [k]: on } }), !isHost()));
+function openSettings() { dialog.showModal(); renderSettings(); }
+function renderSettings() {
+  if (!dialog.open) return;
+  const host = S && isHost(), live = S?.tables.some((t) => t.state === "live");
+  fill(dialog, [S?.rules, host, live, prefs, !!S, isMuted()], () => [
+    h("div.set-head", null, h("h2", { id: "setTitle" }, "Settings"), h("button", { "aria-label": "Close settings", onclick: () => dialog.close() }, "×")),
+    h("div.set-body", null,
+      S && [h("h3", null, "Rules", (live || !host) && h("small", null, host ? "From the next game" : "Set by the host")), ruleSwitches()],
+      h("h3", null, "Display"),
+      toggle("Show legal moves", "Dots show where a selected piece can go.", prefs.dots, (on) => { prefs.dots = on; store(localStorage, "prefs", JSON.stringify(prefs)); if (S) render(); renderSettings(); }),
+      toggle("Sound", "Moves, captures, checks and messages.", !isMuted(), () => { $("mute").click(); renderSettings(); }))]);
+}
+$("settings").onclick = openSettings;
+dialog.addEventListener("click", (e) => { if (e.target === dialog) dialog.close(); });
 
 // ---- header -----------------------------------------------------------------
 async function copyLink() {

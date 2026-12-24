@@ -80,7 +80,7 @@ class EndToEnd(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.saved = room_module.INTERMISSION, room_module.Game.__init__.__defaults__
         room_module.INTERMISSION = .3
-        room_module.Game.__init__.__defaults__ = (.1,)      # short countdown
+        room_module.Game.__init__.__defaults__ = (.1, None)      # short countdown
         server.rooms.clear()
         self.srv = await asyncio.start_server(server.on_connection, "127.0.0.1", 0)
         self.port = self.srv.sockets[0].getsockname()[1]
@@ -164,6 +164,22 @@ class EndToEnd(unittest.IsolatedAsyncioTestCase):
         await until(lambda: by[3].state["tables"][0]["state"] == "break")
         self.assertEqual(by[3].state["tables"][0]["game"]["result"]["reason"], "abandonment")
         self.assertNotIn(by[0].id, by[3].state["players"])
+
+    async def test_house_rules_are_host_only_and_start_next_game(self):
+        cs = await self.enter(4)
+        cs[1].send(t="rules", set={"backRank": False})
+        cs[0].send(t="rules", set={"dropMate": False, "backRank": "bogus", "nope": True})
+        await until(lambda: cs[1].state["rules"]["dropMate"] is False)
+        self.assertEqual(cs[1].state["rules"], {"dropMate": False, "backRank": True, "steal": True})
+        cs[0].send(t="start")
+        await until(lambda: cs[1].state["running"])
+        cs[0].send(t="rules", set={"backRank": False})
+        await until(lambda: cs[1].state["rules"]["backRank"] is False)
+        self.assertTrue(cs[1].state["tables"][0]["game"]["rules"]["backRank"])
+        cs[0].send(t="resign")
+        await until(lambda: cs[1].state["tables"][0]["number"] == 2)
+        self.assertEqual(cs[1].state["tables"][0]["game"]["rules"]["backRank"], False)
+        self.assertTrue(any("no drop checkmate, no drops on the opponent's back rank" in m["text"] for m in cs[1].chat))
 
     async def test_eight_players_get_two_tables(self):
         room_module.REFILL, saved = .2, room_module.REFILL

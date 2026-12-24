@@ -8,6 +8,7 @@ import secrets
 from .engine import WHITE
 from .game import Game, TEAM
 from .rotation import order_losers, plan
+from .rules import STANDARD, describe
 
 INTERMISSION = 10.0     # seconds between games
 REFILL = 5.0            # countdown once a short-handed table fills up
@@ -51,6 +52,8 @@ class Room:
         self.code = code
         self.public = public
         self.tc = tc
+        self.rules = dict(STANDARD)     # for the next game to start
+        self.announced = []             # house rules the chat last mentioned
         self.players = {}
         self.queue = []             # everyone without a seat, longest wait first
         self.tables = [Table(1)]
@@ -180,6 +183,13 @@ class Room:
         t.seats[seat] = pid
         self.dirty = True
 
+    def set_rules(self, changes):
+        """Takes effect from the next game; games in progress keep their rules."""
+        for k, v in changes.items():
+            if k in STANDARD and isinstance(v, bool):
+                self.rules[k] = v
+        self.dirty = True
+
     def shuffle(self, rng=random):
         if not self.running:
             rng.shuffle(self.tables[0].seats)
@@ -217,7 +227,11 @@ class Room:
         t.number += 1
         t.losers = set()
         base, inc = TIME_CONTROLS[self.tc]
-        t.game = Game(base, inc, now)
+        t.game = Game(base, inc, now, rules=self.rules)
+        house = describe(self.rules)
+        if house != self.announced:
+            self.log.append("House rules from this game: " + ", ".join(house) if house else "Back to standard rules")
+            self.announced = house
         for i, pid in enumerate(seats):
             self.players[pid].last_color = i % 2
             if pid in self.queue:
@@ -391,7 +405,8 @@ class Room:
                 "game": t.game.snapshot(now, seat) if t.game else None,
             })
         return {
-            "code": self.code, "public": self.public, "tc": self.tc, "running": self.running,
+            "code": self.code, "public": self.public, "tc": self.tc,
+            "rules": self.rules, "running": self.running,
             "host": self.host, "you": viewer, "queue": waiting, "tables": tables,
             "players": {p.id: {"name": p.name, "bot": p.bot, "on": p.connected, "sitOut": p.sit_out,
                                "wins": p.wins, "losses": p.losses, "streak": p.streak}

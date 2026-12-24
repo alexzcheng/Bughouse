@@ -44,13 +44,15 @@ class Rules(unittest.TestCase):
         self.assertEqual(ranks, set("234567"))
         self.assertIn("N@a8", b.legal_moves())
 
-    def test_blockable_check_is_not_mate(self):
-        # Back-rank "mate": a drop on f8 could block, even with an empty reserve.
-        b = Board.from_fen("3R2k1/5ppp/8/8/8/8/8/4K3 b - -")
-        self.assertEqual(b.legal_moves(), [])
-        self.assertFalse(b.is_checkmate())
-        b.pockets[1]["N"] = 1
-        self.assertEqual(sorted(b.legal_moves()), ["N@e8", "N@f8"])
+    def test_mate_depends_on_what_is_in_hand(self):
+        # A drop on e8 or f8 would block, so it is mate only without a piece to drop.
+        fen = "3R2k1/5ppp/8/8/8/8/8/4K3{} b - -"
+        self.assertTrue(Board.from_fen(fen.format("")).is_checkmate())
+        self.assertTrue(Board.from_fen(fen.format("[p]")).is_checkmate())   # pawns can't go there
+        self.assertTrue(Board.from_fen(fen.format("[N]")).is_checkmate())   # that one is White's
+        held = Board.from_fen(fen.format("[n]"))
+        self.assertFalse(held.is_checkmate())
+        self.assertEqual(sorted(held.legal_moves()), ["N@e8", "N@f8"])
 
     def test_contact_and_smothered_mate(self):
         self.assertTrue(Board.from_fen("6k1/5pQp/5P2/8/8/8/8/4K3 b - -").is_checkmate())
@@ -89,21 +91,6 @@ class GameTest(unittest.TestCase):
         self.assertEqual(sum(g.boards[0].pockets[0].values()), 0)
         self.play(g, [(2, "P@e5"), (3, "P@e6")])
         self.assertEqual(g.boards[1].pockets[1]["P"], 0)
-
-    def test_promoted_piece_reverts_to_pawn(self):
-        g = Game(180, 0, 0, 0)
-        g.boards[0] = Board.from_fen("r3k3/1P6/8/8/8/8/8/4K3 w - -")
-        self.play(g, [(0, "b7b8q"), (1, "a8b8")])
-        self.assertEqual(g.boards[1].pockets[0], {"P": 1, "N": 0, "B": 0, "R": 0, "Q": 0})
-
-    def test_promoted_piece_reverts_after_moving(self):
-        g = Game(180, 0, 0, 0)
-        g.boards[0] = Board.from_fen("1r2k3/P7/8/8/8/8/8/4K3 w - -")
-        self.play(g, [(0, "a7a8q"), (1, "e8e7"), (0, "a8b8"), (1, "e7e6"), (0, "b8b6"), (1, "e6e5"),
-                      (0, "b6e6"), (1, "e5e6")])
-        self.assertEqual(g.boards[1].pockets[0]["P"], 1)
-        self.assertEqual(g.boards[1].pockets[0]["Q"], 0)
-        self.assertEqual(g.boards[1].pockets[1]["R"], 1)
 
     def test_boards_are_independent_and_turns_enforced(self):
         g = Game(180, 0, 0, 0)

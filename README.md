@@ -26,13 +26,23 @@ command is `python3 server.py`, and the port comes from `PORT`.
 ## Rules
 
 - Partners play opposite colours. Captured pieces go to your partner's reserve.
-- On your turn, move a piece or drop one from your reserve on an empty square. Drops may give check
-  or mate. Pawns can't be dropped on the first or last rank.
-- A captured promoted piece goes back to being a pawn (promoted pieces carry a gold dot).
-- It is checkmate only if no dropped piece could ever block. If you could be saved by a piece you
-  don't have yet, you wait for it with your clock running.
+- On your turn, move a piece or drop one from your reserve on an empty square. Pawns can't be
+  dropped on the first or last rank.
+- To promote, take a piece of your own colour from the other board (not a king or pawn). Your pawn
+  goes to the opponent who lost it. The piece keeps its type when captured. You can't take a piece
+  if that would open an attack on either king. With nothing to take, the pawn has to wait.
+- It is checkmate if nothing on the board or in your reserve gets you out of check, even if a piece
+  you don't have yet could block.
 - The first board to finish decides the match: checkmate, time, or resignation.
-- Draws: threefold repetition on one board with the same reserves, or all four players agreeing.
+- Draws: the same position three times on one board with the same reserves, or all four players agreeing.
+
+The host can switch three rules off, starting with the next game:
+
+| Switch | When it's off |
+| --- | --- |
+| Drop checkmate | A dropped piece can't give checkmate. It can still give check |
+| Drop on opponent's back rank | You can still drop on your own back rank |
+| Steal promotion | Promote to any piece, as in chess. It carries a gold dot and turns back into a pawn when captured |
 
 ## Who plays next
 
@@ -51,6 +61,7 @@ Someone who disconnects keeps their place for 30 seconds; leaving mid-game loses
 ## Code
 
 - `bughouse/engine.py`, `game.py`: rules, clocks, reserves
+- `bughouse/rules.py`, `public/rules.js`: the three rule switches
 - `bughouse/rotation.py`, `room.py`: seating, queue, tables
 - `bughouse/bot.py`: practice bot
 - `server.py`, `bughouse/ws.py`: HTTP and WebSockets

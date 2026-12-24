@@ -14,12 +14,14 @@
   <a class="logo" href="/"><img src="/favicon.svg" alt=""><span>Bughouse</span></a>
   <div class="head-right">
     <button id="code" class="chip" hidden title="Copy the invite link"></button>
+    <button id="settings" class="ghost">Settings</button>
     <button id="mute" class="ghost" aria-pressed="false">Sound on</button>
     <button id="leave" class="ghost" hidden>Leave</button>
   </div>
 </header>
 <main id="home" hidden></main>
 <main id="room" hidden></main>
+<dialog id="dialog" aria-labelledby="setTitle"></dialog>
 <div id="offline" role="status" hidden>Connection lost. Reconnecting…</div>
 <div id="toast" role="status" hidden></div>
 <script type="module" src="/app.js"></script>

@@ -3,13 +3,19 @@ import { pieceClass } from "/pieces.js";
 export const NAME = (s) => "abcdefgh"[s & 7] + ((s >> 3) + 1);
 export const INDEX = (n) => n.charCodeAt(0) - 97 + (n.charCodeAt(1) - 49) * 8;
 export const START = "RNBQKBNR" + "P".repeat(8) + ".".repeat(32) + "p".repeat(8) + "rnbqkbnr";
+const SLIDE = 100;      // ms
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
 const div = (cls) => { const e = document.createElement("div"); e.className = cls; return e; };
 
 export class BoardView {
   constructor() {
     this.el = div("board");
+    // Highlights are painted by the squares themselves, so they can't drift
+    // from the board pattern however the browser rounds pixels.
+    this.grid = div("squares");
+    this.el.append(this.grid);
+    this.cells = [];            // square -> element
     this.pieces = new Map();    // square -> {ch, el}
-    this.marks = [];
     this.flip = null;
     this.dragging = null;       // square whose piece follows the pointer
     new ResizeObserver(() => this.el.style.setProperty("--cell", this.el.clientWidth / 8 + "px")).observe(this.el);
@@ -19,9 +25,9 @@ export class BoardView {
     const f = s & 7, r = s >> 3;
     return this.flip ? [7 - f, r] : [f, 7 - r];
   }
-  place(el, s) {
+  at(s) {
     const [x, y] = this.xy(s);
-    el.style.transform = `translate(${x * 100}%, ${y * 100}%)`;
+    return `translate(${x * 100}%, ${y * 100}%)`;
   }
   squareAt(cx, cy) {
     const r = this.el.getBoundingClientRect();
@@ -33,16 +39,17 @@ export class BoardView {
   orient(flip) {
     if (flip === this.flip) return;
     this.flip = flip;
-    this.el.querySelectorAll(".coord").forEach((e) => e.remove());
-    for (let i = 0; i < 8; i++) {
-      const rank = div("coord r " + (i % 2 ? "on-d" : "on-l"));
-      rank.textContent = flip ? i + 1 : 8 - i;
-      rank.style.top = i * 12.5 + .8 + "%";
-      const file = div("coord f " + (i % 2 ? "on-l" : "on-d"));
-      file.textContent = "abcdefgh"[flip ? 7 - i : i];
-      file.style.right = (7 - i) * 12.5 + .8 + "%";
-      this.el.append(rank, file);
+    this.grid.replaceChildren();
+    for (let i = 0; i < 64; i++) {
+      const x = i & 7, y = i >> 3, s = flip ? y * 8 + 7 - x : (7 - y) * 8 + x;
+      const cell = this.cells[s] = div("");
+      cell.base = "cell " + ((x + y) % 2 ? "d" : "l");
+      cell.className = cell.base;
+      if (x === 0) cell.append(Object.assign(div("coord r"), { textContent: (s >> 3) + 1 }));
+      if (y === 7) cell.append(Object.assign(div("coord f"), { textContent: "abcdefgh"[s & 7] }));
+      this.grid.append(cell);
     }
+    this.markKey = null;
     for (const { el } of this.pieces.values()) el.remove();
     this.pieces.clear();
   }
@@ -52,30 +59,43 @@ export class BoardView {
     const gone = new Map(), added = [];
     for (const [s, p] of this.pieces) if (pos[s] !== p.ch) { gone.set(s, p); this.pieces.delete(s); }
     for (let s = 0; s < 64; s++) if (pos[s] !== "." && !this.pieces.has(s)) added.push(s);
+    let sliding = false;
     for (const s of added) {
-      const ch = pos[s];
+      const ch = pos[s], arrived = last && last[1] === s;
       // Reuse the element that left another square, so it slides over.
       let from = null;
-      if (last && last[1] === s && last[0] !== null && gone.has(last[0])) from = last[0];
-      else if (!(last && last[1] === s && last[0] === null))
+      if (arrived && last[0] !== null && gone.has(last[0])) from = last[0];
+      else if (!(arrived && last[0] === null))
         for (const [g, p] of gone) if (p.ch === ch) { from = g; break; }
       let el;
       if (from !== null) {
         el = gone.get(from).el;
         gone.delete(from);
         el.className = "pc " + pieceClass(ch);
+        // A piece let go by hand is already there: it just settles, no slide.
+        if (from === this.dragging) this.dragging = null;
+        else if (!fresh && this.slide(el, from, s)) sliding = true;
       } else {
-        el = div("pc " + pieceClass(ch) + (fresh ? "" : " land"));
+        el = div("pc " + pieceClass(ch));
         this.el.append(el);
       }
+      el.style.transform = this.at(s);
       this.pieces.set(s, { ch, el });
-      this.place(el, s);
     }
-    for (const p of gone.values()) p.el.remove();
-    for (const [s, p] of this.pieces) {
-      p.el.classList.toggle("was", promoted.includes(s));
-      if (s !== this.dragging) { p.el.classList.remove("drag"); this.place(p.el, s); }
+    for (const [s, p] of this.pieces) p.el.classList.toggle("was", promoted.includes(s));
+    // A captured piece stays put until the capturing piece reaches it.
+    for (const [s, p] of gone) {
+      if (sliding && last && last[1] === s) setTimeout(() => p.el.remove(), SLIDE * .7);
+      else p.el.remove();
     }
+  }
+
+  slide(el, from, to) {
+    if (calm.matches || document.hidden) return false;
+    el.getAnimations().forEach((a) => a.cancel());
+    el.animate([{ transform: this.at(from), zIndex: 5 }, { transform: this.at(to), zIndex: 5 }],
+      { duration: SLIDE, easing: "cubic-bezier(.2, .6, .35, 1)" });
+    return true;
   }
 
   // list of [square, class]
@@ -83,11 +103,9 @@ export class BoardView {
     const key = JSON.stringify(list);
     if (key === this.markKey) return;
     this.markKey = key;
-    this.marks.forEach((m) => m.remove());
-    this.marks = list.map(([s, cls]) => { const e = div("sq " + cls); this.place(e, s); return e; });
-    // marks go under the pieces, which come later in the stacking order
-    this.el.prepend(...this.marks);
-    this.markKey = key;
+    const by = {};
+    for (const [s, cls] of list) by[s] = (by[s] || "") + " " + cls;
+    this.cells.forEach((c, s) => { c.className = c.base + (by[s] || ""); });
   }
 
   dragTo(s, cx, cy) {
@@ -95,15 +113,14 @@ export class BoardView {
     if (!p) return;
     this.dragging = s;
     const r = this.el.getBoundingClientRect(), c = r.width / 8;
+    p.el.getAnimations().forEach((a) => a.cancel());
     p.el.classList.add("drag");
     p.el.style.transform = `translate(${cx - r.left - c / 2}px, ${cy - r.top - c / 2}px)`;
   }
-  endDrag(snap = false) {
+  // Put a dragged piece back on its square (after a move it is already placed).
+  endDrag() {
     const p = this.pieces.get(this.dragging);
+    if (p) { p.el.classList.remove("drag"); p.el.style.transform = this.at(this.dragging); }
     this.dragging = null;
-    if (!p) return;
-    for (const [s, q] of this.pieces) if (q === p) this.place(p.el, s);
-    if (snap) { p.el.offsetWidth; }     // land where it was let go, without a slide
-    p.el.classList.remove("drag");
   }
 }

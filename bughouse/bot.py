@@ -32,13 +32,10 @@ def _king_heat(b, king, by):
 
 
 def _mates_in_one(board):
-    enemy = board.king(1 - board.turn)
-    near = set(KING[enemy])
     for m in board.legal_moves():
         c = board.copy()
         c.push(m)
-        # Only a move near the king, a knight or a discovery can really mate.
-        if (c.last[1] in near or c.b[c.last[1]] in "Nn" or m[1] != "@") and c.is_checkmate():
+        if c.is_checkmate():
             return True
     return False
 
@@ -61,7 +58,8 @@ def choose(board, rng=random):
         if m[1] == "@":
             s -= DROP_COST[m[0]] * 0.45
         elif len(m) > 4:
-            s += 4 if m[4] == "q" else 1
+            # Taking a piece also costs an opponent that piece.
+            s += VALUE[m[4].upper()] * (2 if len(m) > 5 else 1) - 1
         s -= 0.95 * _hanging(c.b, us)
         s += 0.12 * _hanging(c.b, 1 - us)
         s += 0.3 * _king_heat(c.b, c.king(1 - us), us)

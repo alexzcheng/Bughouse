@@ -3,10 +3,16 @@
 Squares are 0..63 with a1 = 0, b1 = 1, ... h8 = 63.  Pieces are single
 characters, upper case for White and lower case for Black, '.' for empty.
 
-Moves are strings: "e2e4", "e7e8q" (promotion) or "N@f3" (drop).
+Moves are strings: "e2e4", "N@f3" (drop) or "e7e8qd1": promote by taking the
+queen on d1 of the other board. With the "steal" rule off, or no other board
+attached, promotion is the ordinary "e7e8q" and the piece reverts to a pawn
+when captured.
+
 Captured pieces are *returned* from push(); the Game object is what hands them
 to the partner's reserve on the other board.
 """
+
+from .rules import STANDARD
 
 WHITE, BLACK = 0, 1
 DROP_TYPES = "PNBRQ"
@@ -81,21 +87,24 @@ def attackers(b, sq, by):
 
 
 class Board:
-    def __init__(self):
+    def __init__(self, rules=STANDARD):
+        self.rules = rules
         self.b = list(START)
         self.turn = WHITE
         self.castling = set("KQkq")
         self.ep = None
-        self.promoted = set()       # squares holding promoted pawns
+        self.other = None           # the board pieces are taken from on promotion
+        self.stolen = None          # square a piece was just taken from
+        self.promoted = set()       # squares of pieces that revert to pawns when captured
         self.pockets = [dict.fromkeys(DROP_TYPES, 0), dict.fromkeys(DROP_TYPES, 0)]
         self.last = None            # (from | None, to)
         self.ply = 0
 
     # -- setup / copy ------------------------------------------------------
     @classmethod
-    def from_fen(cls, fen):
+    def from_fen(cls, fen, **rules):
         """FEN with an optional [pocket] suffix on the placement field."""
-        self = cls()
+        self = cls({**STANDARD, **rules})
         parts = fen.split()
         place = parts[0]
         if "[" in place:
@@ -109,8 +118,6 @@ class Board:
             for c in row:
                 if c.isdigit():
                     f += int(c)
-                elif c == "~":
-                    self.promoted.add((7 - i) * 8 + f - 1)
                 else:
                     self.b[(7 - i) * 8 + f] = c
                     f += 1
@@ -121,10 +128,13 @@ class Board:
 
     def copy(self):
         o = Board.__new__(Board)
+        o.rules = self.rules
         o.b = self.b[:]
         o.turn = self.turn
         o.castling = set(self.castling)
         o.ep = self.ep
+        o.other = self.other
+        o.stolen = self.stolen
         o.promoted = set(self.promoted)
         o.pockets = [dict(self.pockets[0]), dict(self.pockets[1])]
         o.last = self.last
@@ -132,7 +142,7 @@ class Board:
         return o
 
     def key(self):
-        """Position identity for repetition. Reserves count as part of it."""
+        """Position identity for repetition. Reserves are part of it."""
         ep = self.ep if self.ep is not None and self._ep_possible() else None
         return ("".join(self.b), self.turn, "".join(sorted(self.castling)), ep,
                 tuple(self.pockets[0].values()), tuple(self.pockets[1].values()))
@@ -160,10 +170,45 @@ class Board:
                 return ray[:ray.index(c)]
         return []
 
+    # -- promotion by taking a piece ---------------------------------------
+    def takeable(self, color):
+        """Squares here whose piece a promoting player of `color` may take: any of
+        that colour except kings and pawns, unless it would expose a king."""
+        kings = [(self.king(c), 1 - c) for c in (WHITE, BLACK)]
+        before = [set(attackers(self.b, k, by)) for k, by in kings]
+        out = []
+        for s, c in enumerate(self.b):
+            if c == "." or c in "KkPp" or color_of(c) != color:
+                continue
+            b = self.b[:]
+            b[s] = "."
+            if all(set(attackers(b, k, by)) <= was for (k, by), was in zip(kings, before)):
+                out.append(s)
+        return out
+
+    def give_up(self, s):
+        """Lose the piece on s to a promotion; its owner gets the pawn."""
+        self.pockets[color_of(self.b[s])]["P"] += 1
+        self.b[s] = "."
+        self.stolen = s
+        self._touch(s)
+
+    def _touch(self, *squares):
+        """Castling rights end when a king or rook square changes."""
+        for sq, flags in ((4, "KQ"), (0, "Q"), (7, "K"), (60, "kq"), (56, "q"), (63, "k")):
+            if sq in squares:
+                self.castling -= set(flags)
+
+    def _promotions(self):
+        if self.other is None or not self.rules["steal"]:
+            return "qrbn"
+        return [self.other.b[s].lower() + NAMES[s] for s in self.other.takeable(self.turn)]
+
     # -- move generation ---------------------------------------------------
     def _pseudo(self):
         """(from, to, promo) for every pseudo-legal board move."""
         b, us = self.b, self.turn
+        promotions = None
         for s in range(64):
             c = b[s]
             if c == "." or color_of(c) != us:
@@ -183,7 +228,9 @@ class Board:
                         targets.append(d)
                 for d in targets:
                     if d // 8 == last:
-                        for promo in "qrbn":
+                        if promotions is None:
+                            promotions = self._promotions()
+                        for promo in promotions:
                             yield s, d, promo
                     else:
                         yield s, d, ""
@@ -237,6 +284,36 @@ class Board:
             out += [NAMES[s] + NAMES[d] for s, d, _ in self._castles()]
         return out
 
+    def can_drop_on(self, t, s):
+        """Rank limits on drops, for the side to move (emptiness not checked)."""
+        rank = s // 8 if self.turn == WHITE else 7 - s // 8
+        if t == "P":
+            return 1 <= rank <= 6
+        return rank != 7 or self.rules["backRank"]
+
+    def _checking_squares(self):
+        """{type: squares from which a drop by the side to move gives check}.
+        A drop never uncovers another piece, so these are the only drop checks."""
+        us, k = self.turn, self.king(1 - self.turn)
+
+        def seen(rays):
+            out = set()
+            for ray in rays[k]:
+                for s in ray:
+                    if self.b[s] != ".":
+                        break
+                    out.add(s)
+            return out
+        r, b = seen(ORTHO), seen(DIAG)
+        return {"P": set(PAWN_ATT[1 - us][k]), "N": set(KNIGHT[k]), "B": b, "R": r, "Q": r | b}
+
+    def _drop_mates(self, move, checking):
+        if INDEX[move[2:]] not in checking[move[0]]:
+            return False
+        after = self.copy()
+        after.push(move)
+        return after.is_checkmate()
+
     def drop_moves(self, checkers=None):
         if checkers is None:
             checkers = self.checkers()
@@ -245,7 +322,10 @@ class Board:
         out = []
         for t, n in self.pockets[self.turn].items():
             if n > 0:
-                out += [t + "@" + NAMES[s] for s in squares if t != "P" or 8 <= s < 56]
+                out += [t + "@" + NAMES[s] for s in squares if self.can_drop_on(t, s)]
+        if out and not self.rules["dropMate"]:
+            checking = self._checking_squares()
+            out = [m for m in out if not self._drop_mates(m, checking)]
         return out
 
     def legal_moves(self):
@@ -253,17 +333,22 @@ class Board:
         return self.board_moves(ch) + self.drop_moves(ch)
 
     def is_checkmate(self):
-        """Bughouse mate: no escape now, and no piece the partner might still
-        deliver could ever block. (So only contact, knight and double checks
-        can really be mate.)"""
+        """In check with no way out: no move, and no piece in hand that could
+        block. Pieces the partner might still send do not count. (A block that is
+        itself a forbidden drop-mate counts as a way out, which keeps this and
+        drop_moves from calling each other forever.)"""
         ch = self.checkers()
-        return bool(ch) and not self.block_squares(ch) and not self.board_moves(ch)
+        if not ch or self.board_moves(ch):
+            return False
+        held = [t for t, n in self.pockets[self.turn].items() if n > 0]
+        return not any(self.can_drop_on(t, s) for s in self.block_squares(ch) for t in held)
 
     # -- making moves ------------------------------------------------------
     def push(self, move):
-        """Play a legal move. Returns the captured piece type ('P'..'Q'), or None.
-        A captured promoted piece comes back as a pawn."""
+        """Play a legal move here. Returns the captured piece type ('P'..'Q') or None.
+        Taking the promotion piece off the other board is the Game's job."""
         b, us = self.b, self.turn
+        self.stolen = None
         self.ply += 1
         if move[1] == "@":
             t, d = move[0], INDEX[move[2:]]
@@ -272,7 +357,7 @@ class Board:
             self.last, self.ep, self.turn = (None, d), None, 1 - us
             return None
 
-        s, d, promo = INDEX[move[:2]], INDEX[move[2:4]], move[4:]
+        s, d, promo = INDEX[move[:2]], INDEX[move[2:4]], move[4:5]
         piece, captured = b[s], b[d]
         capsq = d
         if piece.upper() == "P" and d == self.ep and captured == ".":
@@ -285,17 +370,16 @@ class Board:
             self.promoted.discard(capsq)
         b[d], b[s] = piece, "."
         if s in self.promoted:
-            self.promoted.discard(s)
+            self.promoted.remove(s)
             self.promoted.add(d)
         if promo:
+            if len(move) == 5:
+                self.promoted.add(d)
             b[d] = promo.upper() if us == WHITE else promo.lower()
-            self.promoted.add(d)
         if piece.upper() == "K" and abs(d - s) == 2:
             rs, rd = (s + 3, s + 1) if d > s else (s - 4, s - 1)
             b[rd], b[rs] = b[rs], "."
-        for sq, flags in ((4, "KQ"), (0, "Q"), (7, "K"), (60, "kq"), (56, "q"), (63, "k")):
-            if s == sq or d == sq:
-                self.castling -= set(flags)
+        self._touch(s, d)
         self.ep = (s + d) // 2 if piece.upper() == "P" and abs(d - s) == 16 else None
         self.last, self.turn = (s, d), 1 - us
         return result

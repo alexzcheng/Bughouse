@@ -77,6 +77,7 @@ async def bot_move(live, table, seat, key):
             return
         # A partner's capture can arrive while the bot thinks, so look afresh.
         board = table.game.boards[seat // 2].copy()
+        board.other = board.other.copy()    # the search runs in another thread
         mv = await asyncio.to_thread(bot.choose, board)
         if mv and table.state == "live" and table.number == key[1]:
             live.room.move(table.seats[seat], mv, now())
@@ -184,7 +185,7 @@ def handle(live, player, msg):
     kind, host = msg.get("t"), live.room.host == player.id
     if kind == "move":
         mv = msg.get("m")
-        if isinstance(mv, str) and 4 <= len(mv) <= 5:
+        if isinstance(mv, str) and 4 <= len(mv) <= 7:
             room.move(pid, mv, t)
     elif kind == "seat" and isinstance(msg.get("seat"), int):
         room.take_seat(pid, msg["seat"], t)
@@ -212,6 +213,8 @@ def handle(live, player, msg):
     elif kind == "tc" and host and msg.get("tc") in TIME_CONTROLS:
         room.tc = msg["tc"]
         room.dirty = True
+    elif kind == "rules" and host and isinstance(msg.get("set"), dict):
+        room.set_rules(msg["set"])
     elif kind == "kick" and host and msg.get("id") in room.players and msg["id"] != pid:
         target = msg["id"]
         room.remove(target, t, "was removed by the host")
