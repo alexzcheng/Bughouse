@@ -1,0 +1,10 @@
+# Render reads this file when you create a Blueprint from the repository.
+services:
+  - type: web
+    name: bughouse
+    runtime: python
+    plan: free              # sleeps after 15 idle minutes
+    region: oregon          # or ohio, virginia, frankfurt, singapore
+    buildCommand: python --version      # nothing to install
+    startCommand: python server.py      # listens on $PORT
+    healthCheckPath: /
