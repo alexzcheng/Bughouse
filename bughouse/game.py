@@ -1,36 +1,75 @@
-"""A bughouse match: two boards, four clocks, two teams.
+"""A bughouse match: two or three boards, a clock per player, two teams.
 
 Seats:  0 = board 0 White   1 = board 0 Black
         2 = board 1 White   3 = board 1 Black
-Partners sit across colours, so seat s partners seat 3 - s.
-Team 0 = seats 0 and 3, team 1 = seats 1 and 2.
+        4 = board 2 White   5 = board 2 Black   (three boards only)
+A team's colours alternate from board to board, so team 0 has seats 0, 3 (and 4)
+and team 1 has seats 1, 2 (and 5). With three boards, board 1 is the middle.
 """
 from .engine import INDEX, Board
-from .rules import STANDARD
+from .rules import STANDARD, THREE_BOARDS
 
-TEAM = (0, 1, 1, 0)
+TEAM = (0, 1, 1, 0, 0, 1)
 
 
-def partner(seat):
-    return 3 - seat
+def color_on(team, board):
+    """The colour a team plays on a board."""
+    return (team + board) % 2
+
+
+def seats_of(team, boards):
+    return [b * 2 + color_on(team, b) for b in range(boards)]
 
 
 class Game:
-    def __init__(self, base, inc, now, countdown=3.0, rules=None):
-        self.rules = {**STANDARD, **(rules or {})}      # fixed for this game
-        self.boards = [Board(self.rules), Board(self.rules)]
+    def __init__(self, base, inc, now, countdown=3.0, rules=None, *, boards=2):
+        # fixed for this game
+        self.rules = {**(THREE_BOARDS if boards == 3 else STANDARD), **(rules or {})}
+        self.boards = [Board(self.rules) for _ in range(boards)]
         self.link()
         self.inc = inc
-        self.clocks = [[float(base)] * 2, [float(base)] * 2]
-        self.started_at = now + countdown   # both White clocks start together
-        self.turn_since = [self.started_at] * 2
-        self.moves = [[], []]
+        self.clocks = [[float(base)] * 2 for _ in self.boards]
+        self.started_at = now + countdown   # every White clock starts together
+        self.turn_since = [self.started_at] * boards
+        self.moves = [[] for _ in self.boards]
+        self.held = [[], []]                # per team: captures its middle player has yet to hand over
         self.seen = [{b.key(): 1} for b in self.boards]
         self.draw_votes = set()
         self.result = None                  # {winner: 0 | 1 | None, reason, board}
 
     def link(self):
-        self.boards[0].other, self.boards[1].other = self.boards[1], self.boards[0]
+        """Promotions take from opponents, who play our colour one board over: the
+        middle from either side, the sides from the middle."""
+        if len(self.boards) == 2:
+            a, b = self.boards
+            a.others, b.others = [("", b)], [("", a)]
+        else:
+            a, b, c = self.boards
+            a.others = c.others = [("1", b)]
+            b.others = [("0", a), ("2", c)]
+
+    def chooses(self, seat):
+        """Does this seat pick which partner gets its captures?"""
+        return len(self.boards) == 3 and not self.rules["loop"] and seat // 2 == 1
+
+    def target(self, seat):
+        """The board that gets this seat's captures, or None if the player picks."""
+        b = seat // 2
+        if len(self.boards) == 2:
+            return 1 - b
+        if self.rules["loop"]:
+            return (b + 1) % 3
+        return None if b == 1 else 1
+
+    def give(self, seat, piece, board):
+        """A middle player hands a captured piece to a side board, at any time."""
+        held = self.held[TEAM[seat]]
+        if (self.result or not self.chooses(seat) or piece not in held
+                or type(board) is not int or board not in (0, 2)):
+            return False
+        held.remove(piece)
+        self.boards[board].pockets[color_on(TEAM[seat], board)][piece] += 1
+        return True
 
     def remaining(self, board, color, now):
         t = self.clocks[board][color]
@@ -41,7 +80,7 @@ class Game:
     def finish(self, winner, reason, board=None, now=0.0):
         if self.result:
             return
-        for b in (0, 1):
+        for b in range(len(self.boards)):
             c = self.boards[b].turn
             self.clocks[b][c] = self.remaining(b, c, now)
         self.result = {"winner": winner, "reason": reason, "board": board}
@@ -51,7 +90,7 @@ class Game:
         if self.result:
             return
         fallen = []
-        for b in (0, 1):
+        for b in range(len(self.boards)):
             c = self.boards[b].turn
             at = self.turn_since[b] + self.clocks[b][c]
             if now >= at:
@@ -73,21 +112,26 @@ class Game:
         self.clocks[b][color] = self.remaining(b, color, now) + self.inc
         self.turn_since[b] = now
         captured = board.push(mv)
-        other = self.boards[1 - b]
         if len(mv) > 5:         # steal promotion: take the chosen piece, leave the pawn
-            other.give_up(INDEX[mv[5:]])
+            source = int(mv[7]) if len(mv) > 7 else 1 - b
+            robbed = self.boards[source]
+            robbed.give_up(INDEX[mv[5:7]])
         if captured:
-            # The captured piece has the opponent's colour, which is exactly the
-            # colour our partner plays on the other board.
-            other.pockets[1 - color][captured] += 1
+            # It arrives in the colour our partner plays there. That is the colour it
+            # already has, except between boards 3 and 1 in a loop.
+            to = self.target(seat)
+            if to is None:
+                self.held[TEAM[seat]].append(captured)
+            else:
+                self.boards[to].pockets[color_on(TEAM[seat], to)][captured] += 1
         if board.is_checkmate():
             self.moves[b].append(san + "#")
             self.finish(TEAM[seat], "checkmate", b, now)
             return True
         # Taking a defender can leave the opponent next door mated.
-        if len(mv) > 5 and other.turn == color and other.is_checkmate():
+        if len(mv) > 5 and robbed.turn == color and robbed.is_checkmate():
             self.moves[b].append(san)
-            self.finish(TEAM[seat], "checkmate", 1 - b, now)
+            self.finish(TEAM[seat], "checkmate", source, now)
             return True
         self.moves[b].append(san + ("+" if board.checkers() else ""))
         key = board.key()
@@ -102,7 +146,7 @@ class Game:
 
     def vote_draw(self, seat, on, now):
         (self.draw_votes.add if on else self.draw_votes.discard)(seat)
-        if len(self.draw_votes) == 4:
+        if len(self.draw_votes) == 2 * len(self.boards):
             self.finish(None, "agreement", None, now)
 
     def snapshot(self, now, seat=None):
@@ -127,4 +171,4 @@ class Game:
             legal = self.boards[seat // 2].legal_moves()
         return {"rules": self.rules, "boards": boards, "legal": legal, "result": self.result,
                 "startsIn": max(0, round((self.started_at - now) * 1000)),
-                "drawVotes": sorted(self.draw_votes)}
+                "held": self.held, "drawVotes": sorted(self.draw_votes)}

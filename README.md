@@ -1,6 +1,7 @@
 # Bughouse
 
-Four-player bughouse chess in the browser, with king-of-the-hill rotation when more people join.
+Bughouse chess in the browser for four players on two boards or six on three, with king-of-the-hill
+rotation when more people join.
 Needs Python 3.9+ and nothing else.
 
 ```bash
@@ -44,6 +45,22 @@ The host can switch three rules off, starting with the next game:
 | Drop on opponent's back rank | You can still drop on your own back rank |
 | Steal promotion | Promote to any piece, as in chess. It carries a gold dot and turns back into a pawn when captured |
 
+### Six players, three boards
+
+Pick "6 player" on the home page. Two teams of three have one player on every board, and a team's
+colours alternate from board to board. The first board to finish still decides the match.
+
+The host has one more switch, "Pass pieces in a loop":
+
+- On: captures go from board 1 to 2 to 3, then back to 1. Boards 3 and 1 share a colour, so a piece
+  changes colour on that step.
+- Off: side boards send captures to the middle. Each middle player hands over every piece they take:
+  click it under a teammate's board, or click the board itself. There is no rush, but nobody can
+  use the piece until it is handed over.
+
+Steal promotion takes from opponents only: the middle board can take from either side, and the side
+boards from the middle. A draw needs all six players to agree.
+
 ## Who plays next
 
 Winners stay on. Everyone else is in one line, longest wait first.
@@ -55,13 +72,17 @@ Winners stay on. Everyone else is in one line, longest wait first.
 | 7 | Three wait for two seats, so someone waits two games. The host can add a bot to open a second table |
 | 8+ | One table per four people. At most three people wait at a time |
 
+Six-player games work the same way: up to 9 people nobody waits more than one game, with 10 or 11
+someone may wait two, and 12 fill a second table. Teams trade sides when that
+lets more people change colour.
+
 A draw leaves the current champions on. If there are none yet, a coin toss decides.
 Someone who disconnects keeps their place for 30 seconds; leaving mid-game loses it for the team.
 
 ## Code
 
 - `bughouse/engine.py`, `game.py`: rules, clocks, reserves
-- `bughouse/rules.py`, `public/rules.js`: the three rule switches
+- `bughouse/rules.py`, `public/rules.js`: the rule switches
 - `bughouse/rotation.py`, `room.py`: seating, queue, tables
 - `bughouse/bot.py`: practice bot
 - `server.py`, `bughouse/ws.py`: HTTP and WebSockets

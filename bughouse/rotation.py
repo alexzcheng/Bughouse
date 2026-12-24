@@ -11,16 +11,20 @@ through one first-in, first-out queue. With one table that means:
   8+         a second (third, ...) table opens, so at most 3 people ever wait
              and at least 4 seats free up per round.
 
+Six-player games work the same way with teams of three: 7-9 people never wait
+twice, 10 or 11 can, and 12 fill two tables.
+
 Everything here is pure list work so it can be tested without a server.
 """
 
 
-def plan(tables, queue, is_bot):
+def plan(tables, queue, is_bot, side=2):
     """Decide who sits down at each table that is between games.
 
     tables: [(key, champions, last_losers)] with the table that starts next first.
-            champions has 0-2 ids.
+            champions has 0 to `side` ids.
     queue:  ids that can play, longest-waiting first.
+    side:   players per team.
     is_bot: id -> bool. Bots only fill seats no waiting person wants, and even a
             winning bot gives its seat up to a person who would otherwise wait.
 
@@ -31,7 +35,7 @@ def plan(tables, queue, is_bot):
     # Reserve people for as many tables as can really be filled.
     filled, need_total = [], 0
     for key, champs, losers in tables:
-        need = 4 - len(champs)
+        need = 2 * side - len(champs)
         if need_total + need <= len(pool):
             filled.append((key, list(champs), losers, need))
             need_total += need
@@ -52,8 +56,8 @@ def plan(tables, queue, is_bot):
             if is_bot(c) and rest and not is_bot(rest[0]):
                 champs[i] = rest.pop(0)
                 rest.append(c)
-        team = champs + picks[:2 - len(champs)]
-        challengers = picks[2 - len(champs):]
+        team = champs + picks[:side - len(champs)]
+        challengers = picks[side - len(champs):]
         if all(is_bot(p) for p in team + challengers):
             rest += picks       # no point in bots playing each other alone
             continue

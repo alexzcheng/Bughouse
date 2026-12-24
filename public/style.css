@@ -59,6 +59,9 @@ label.lab, .lab { display: block; font-size: 13px; font-weight: 600; color: var(
 .seg button:hover:not(:disabled) { background: var(--raise-hi); }
 .seg button[aria-pressed=true] { background: var(--inset); box-shadow: inset 0 0 0 2px var(--green); }
 
+.modes button { padding: 10px 6px 9px; font-size: 15px; }
+.modes small { display: block; margin-top: 1px; font-size: 12px; font-weight: 500; color: var(--soft); }
+
 /* home */
 #home { display: flex; justify-content: center; gap: 40px; padding: 28px var(--gap) 40px; align-items: flex-start; }
 #home .show { width: min(560px, calc(100dvh - 230px), 48vw); flex: none; }
@@ -91,11 +94,34 @@ label.lab, .lab { display: block; font-size: 13px; font-weight: 600; color: var(
   .col.one { width: round(down, var(--b1), 8px) !important; }
   .col.two { width: round(down, var(--b2), 8px) !important; }
 }
+/* Three boards: your teammates' stacked on the left, your own in the middle, then chat.
+   --apart is extra space between your board and theirs. */
+#room.trio { --bar2: 62px; --b1: min(var(--tall) - 30px, (var(--avail) - var(--gap)) / 3); --b2: var(--b1); }
+#room.trio.playing {
+  --b2: clamp(208px, (100dvh - var(--head) - 28px - var(--bar2) * 4 - 32px * 2 - 10px) / 2, var(--avail) * .4);
+  --apart: 24px; --b1: min(var(--tall), var(--avail) - var(--b2) - var(--apart));
+}
+/* Wide windows: teammates' names, pieces and clocks go beside their boards, which
+   can then be much bigger, and keep the moving pieces away from your board.
+   app.js decides when there is room. */
+#room.trio.playing.wide { --info: 150px; --apart: 0px; --b1: var(--tall); --b2: min(var(--avail) - var(--b1) - var(--info) - 8px, (100dvh - var(--head) - 28px - 10px) / 2); }
+.pair { display: contents; }
+.trio.playing .pair { display: flex; flex-direction: column; gap: 10px; flex: none; order: -1; margin-right: var(--apart); }
+.flow { min-height: 28px; margin-top: 4px; display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 600; color: var(--soft); text-align: center; line-height: 1.25; }
+.flow span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Handing over a capture: one button per piece, under each teammate's board. */
+.give { width: 100%; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; justify-content: center; }
+.give b { color: var(--gold); margin-right: 3px; }
+.give button { position: relative; width: 32px; height: 28px; padding: 0; border-radius: 5px; background: var(--gold); }
+.give button:hover { background: #ffd977; }
+.give .pc { width: 26px; height: 26px; margin: auto; }
+.give i { position: absolute; right: -3px; top: -4px; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px; background: var(--red); color: #fff; font: 800 10px/15px system-ui; }
 .col { flex: none; }
 .col.one { width: var(--b1); }
 .col.two { width: var(--b2); }
 .side { width: var(--side); flex: none; display: flex; flex-direction: column; gap: 10px;
   height: calc(100dvh - var(--head) - 28px); min-height: 460px; }
+.trio .side { flex: 1 1 auto; min-width: var(--side); max-width: 420px; }
 
 /* board */
 .board { position: relative; width: 100%; aspect-ratio: 1; user-select: none; -webkit-user-select: none; }
@@ -175,6 +201,23 @@ label.lab, .lab { display: block; font-size: 13px; font-weight: 600; color: var(
     .playing .two .clock { margin-left: auto; }
   }
 }
+/* Small boards in a three-board game: name and clock, then the pieces. */
+#room.trio .bar.small { height: var(--bar2); --slot: 29px; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: center; gap: 3px 6px; }
+#room.trio .small .ava, #room.trio .small small { display: none; }
+#room.trio .small .pocket { grid-area: 2 / 1 / 3 / 3; justify-self: start; }
+#room.trio .small .clock { min-width: 58px; font-size: 14px; height: 24px; line-height: 24px; padding: 0 6px; }
+#room.trio .small .slot i { min-width: 15px; height: 15px; font-size: 10px; line-height: 15px; padding: 0 4px; }
+.trio.playing.wide .col.two { width: auto !important; container-type: normal; display: grid; grid-template: auto 1fr auto / auto var(--info); column-gap: 8px; }
+.trio.playing.wide .two .board { grid-area: 1 / 1 / 4 / 2; width: var(--b2); width: round(down, var(--b2), 8px); }
+.trio.playing.wide .two .flow { grid-area: 2 / 2; margin: 0; }
+.trio.playing.wide .two .flow > span { white-space: normal; }
+#room.trio.wide .bar.small { grid-column: 2; height: auto; --bar: 66px; --slot: 40px; gap: 5px 6px; align-items: center; }
+#room.trio.wide .small .pocket { flex-wrap: wrap; justify-content: center; width: 100%; padding: 2px 0; }
+#room.trio.wide .small .who b { font-size: 15px; }
+#room.trio.wide .small .clock { font-size: 17px; height: 30px; line-height: 30px; min-width: 66px; }
+#room.trio.wide .small .slot i { min-width: 17px; height: 17px; font-size: 11px; line-height: 17px; }
+.wide .give button { width: 38px; height: 34px; } .wide .give .pc { width: 32px; height: 32px; }
+.wide .give b { width: 100%; margin: 0; line-height: 16px; }
 
 button.bar { width: 100%; padding: 0; }
 .seat { width: 100%; height: calc(var(--bar) - 8px); display: flex; align-items: center; gap: 9px; padding: 0 10px 0 4px; border-radius: 6px; background: var(--panel); }
@@ -202,6 +245,9 @@ button.bar { width: 100%; padding: 0; }
   .signals .need span { grid-column: 1 / -1; }
   .signals .says { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+.trio .side { container-type: inline-size; }
+.side .signals { margin: 0; flex: none; }
 
 /* side panel */
 .card { background: var(--panel); border-radius: 8px; padding: 14px; flex: none; }
@@ -241,6 +287,9 @@ button.bar { width: 100%; padding: 0; }
 .boards section { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .boards section + section { border-left: 1px solid var(--line); }
 .boards h3 { margin: 0; padding: 9px 10px 6px; font-size: 13px; color: var(--soft); }
+.pick { height: 34px; margin: 8px 10px; }
+.pick button { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.trio .boards { grid-template-columns: 1fr; height: calc(100% - 50px); }
 .moves { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 6px 10px 10px; display: grid; grid-template-columns: minmax(20px, auto) 1fr 1fr; align-content: start; gap: 3px 4px; font-size: 13px; font-variant-numeric: tabular-nums; }
 .moves span { color: var(--dim); } .moves b { font-weight: 600; } .moves b.new { background: var(--raise-hi); border-radius: 3px; }
 .person { display: flex; align-items: center; gap: 9px; padding: 5px 0; }
@@ -290,7 +339,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .55); }
 
 @media (max-width: 1000px) {
   #room { --avail: calc(100vw - var(--gap) * 3); flex-wrap: wrap; }
-  #room .side { width: 100%; height: auto; min-height: 0; }
+  #room .side { width: 100%; max-width: none; height: auto; min-height: 0; }
   .feed { height: 340px; flex: none; }
   #home { flex-direction: column; align-items: center; }
   #home .show { width: min(400px, 100%) !important; order: 2; }
@@ -308,6 +357,11 @@ dialog::backdrop { background: rgba(0, 0, 0, .55); }
   #room .bar { gap: 6px; }
   #room .bar { --slot: 38px; }
   #room .clock { min-width: 72px; font-size: 18px; height: 36px; line-height: 36px; padding: 0 8px; }
+  /* Teammates' boards share a row, so all three are in reach. */
+  #room.trio, #room.trio.playing { --b1: min(100vw - var(--gap) * 2, 100dvh - 200px); --b2: var(--b1); }
+  #room.trio.playing .pair { width: 100%; flex-direction: row; gap: 8px; order: 0; margin: 0; }
+  #room.trio.playing .col.two { width: auto !important; flex: 1 1 0; min-width: 0; }
+  #room.trio.playing .two .board { width: 100%; width: round(down, 100%, 8px); }
   .panel { padding: 16px; }
   #home .panel { width: 100%; }
 }

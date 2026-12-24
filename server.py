@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 from bughouse import bot
+from bughouse.game import TEAM
 from bughouse.room import MAX_PEOPLE, TIME_CONTROLS, Room
 from bughouse.ws import Closed, WebSocket, accept_key
 
@@ -77,10 +78,13 @@ async def bot_move(live, table, seat, key):
             return
         # A partner's capture can arrive while the bot thinks, so look afresh.
         board = table.game.boards[seat // 2].copy()
-        board.other = board.other.copy()    # the search runs in another thread
+        board.others = [(suffix, o.copy()) for suffix, o in board.others]    # the search runs in another thread
         mv = await asyncio.to_thread(bot.choose, board)
         if mv and table.state == "live" and table.number == key[1]:
+            game = table.game
             live.room.move(table.seats[seat], mv, now())
+            if game.chooses(seat):
+                bot.give_all(game, seat)
             live.flush()
         elif not mv:
             await asyncio.sleep(0.5)        # waiting on the partner for a blocker
@@ -138,7 +142,7 @@ def room_list():
     for live in rooms.values():
         r = live.room
         if r.public and live.socks:
-            out.append({"code": r.code, "tc": r.tc, "running": r.running,
+            out.append({"code": r.code, "tc": r.tc, "boards": r.boards, "running": r.running,
                         "players": [p.name for p in r.players.values()]})
     return sorted(out, key=lambda r: -len(r["players"]))[:30]
 
@@ -154,7 +158,7 @@ def enter(ws, msg):
         code = next(c for c in iter(lambda: "".join(secrets.choice(CODE_ALPHABET) for _ in range(4)), None)
                     if c not in rooms)
         tc = msg.get("tc") if msg.get("tc") in TIME_CONTROLS else "3+0"
-        live = rooms[code] = Live(Room(code, bool(msg.get("public", True)), tc))
+        live = rooms[code] = Live(Room(code, bool(msg.get("public", True)), tc, 3 if msg.get("boards") == 3 else 2))
     else:
         live = rooms.get(clean(msg.get("room"), 8).upper())
         if not live:
@@ -185,8 +189,10 @@ def handle(live, player, msg):
     kind, host = msg.get("t"), live.room.host == player.id
     if kind == "move":
         mv = msg.get("m")
-        if isinstance(mv, str) and 4 <= len(mv) <= 7:
+        if isinstance(mv, str) and 4 <= len(mv) <= 8:
             room.move(pid, mv, t)
+    elif kind == "give":
+        room.give(pid, msg.get("piece"), msg.get("board"), t)
     elif kind == "seat" and isinstance(msg.get("seat"), int):
         room.take_seat(pid, msg["seat"], t)
     elif kind == "resign":
@@ -199,7 +205,7 @@ def handle(live, player, msg):
         text = clean(msg.get("text"), 200)
         table, seat = room.seat_of(pid)
         if text and msg.get("team") and table:
-            live.say(text, player, [pid, table.seats[3 - seat]])
+            live.say(text, player, [p for i, p in enumerate(table.seats) if TEAM[i] == TEAM[seat]])
         elif text:
             live.say(text, player)
     elif kind == "start" and host:

@@ -95,12 +95,12 @@ class EndToEnd(unittest.IsolatedAsyncioTestCase):
             c.w.close()
         self.srv.close()
 
-    async def enter(self, n):
+    async def enter(self, n, **create):
         for i in range(n):
             c = await Client().open(self.port)
             self.clients.append(c)
             if i == 0:
-                c.send(t="create", name="P0", public=True, tc="5+0")
+                c.send(t="create", name="P0", public=True, tc="5+0", **create)
             else:
                 c.send(t="join", room=self.clients[0].joined["room"], name=f"P{i}")
             await until(lambda: c.joined and c.state)
@@ -180,6 +180,30 @@ class EndToEnd(unittest.IsolatedAsyncioTestCase):
         await until(lambda: cs[1].state["tables"][0]["number"] == 2)
         self.assertEqual(cs[1].state["tables"][0]["game"]["rules"]["backRank"], False)
         self.assertTrue(any("no drop checkmate, no drops on the opponent's back rank" in m["text"] for m in cs[1].chat))
+
+    async def test_six_players_on_three_boards(self):
+        cs = await self.enter(6, boards=3)
+        cs[0].send(t="rules", set={"loop": False})
+        cs[0].send(t="start")
+        await until(lambda: all(c.state["running"] for c in cs))
+        await asyncio.sleep(.15)
+        by = {c.seat(): c for c in cs}
+        game = lambda: by[5].state["tables"][0]["game"]
+        self.assertEqual((by[0].state["boards"], len(game()["boards"])), (3, 3))
+        by[2].send(t="move", m="e2e4")
+        await until(lambda: by[3].state["tables"][0]["game"]["legal"])
+        by[3].send(t="move", m="d7d5")
+        await until(lambda: game()["boards"][1]["moves"] == ["e4", "d5"])
+        by[2].send(t="move", m="e4d5")
+        await until(lambda: game()["held"] == [[], ["P"]])
+        by[0].send(t="give", piece="P", board=2)    # not a middle player
+        by[2].send(t="give", piece=["P"], board={"x": 1})
+        by[2].send(t="give", piece="P", board=2)
+        await until(lambda: game()["boards"][2]["pockets"][1]["P"] == 1 and game()["held"] == [[], []])
+        by[2].send(t="chat", team=True, text="secret")
+        by[2].send(t="chat", text="done")
+        await until(lambda: all(any(m["text"] == "done" for m in c.chat) for c in cs))
+        self.assertEqual({s for s, c in by.items() if any(m["text"] == "secret" for m in c.chat)}, {1, 2, 5})
 
     async def test_eight_players_get_two_tables(self):
         room_module.REFILL, saved = .2, room_module.REFILL

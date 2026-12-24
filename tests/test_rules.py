@@ -1,4 +1,3 @@
-import itertools
 import random
 import unittest
 from bughouse.bot import choose
@@ -128,9 +127,12 @@ class Fixed(unittest.TestCase):
         self.assertEqual(describe(STANDARD), [])
         self.assertEqual(len(describe(dict.fromkeys(STANDARD, False))), 3)
 
-    def test_bots_play_legal_games_under_every_setting(self):
-        promotions = {True: 0, False: 0}
-        for n, (mate, back, steal) in enumerate(itertools.product((True, False), repeat=3)):
+
+class BotGames(unittest.TestCase):
+    # Every combination of settings, in four parts that can run side by side.
+    def play(self, mate, steal):
+        promotions = 0
+        for n, back in enumerate((True, False)):
             for seed in range(2):
                 random.seed(n * 10 + seed)
                 g, now = Game(90, 0, 0, 0, {"dropMate": mate, "backRank": back, "steal": steal}), 0.0
@@ -147,12 +149,24 @@ class Fixed(unittest.TestCase):
                             self.assertFalse(not mate and after.is_checkmate(), m)
                             self.assertFalse(not back and m[0] != "P" and m[3] == "81"[board.turn], m)
                         if m[1] != "@" and len(m) > 4:
-                            promotions[steal] += 1
+                            promotions += 1
                             self.assertEqual(len(m), 7 if steal else 5)
                         self.assertTrue(g.move(b * 2 + board.turn, m, now), m)
                         pieces = sum(c != "." for x in g.boards for c in x.b)
                         self.assertEqual(pieces + sum(sum(p.values()) for x in g.boards for p in x.pockets), 64)
-        self.assertTrue(all(promotions.values()), promotions)
+        self.assertGreater(promotions, 0)
+
+    def test_all_on(self):
+        self.play(mate=True, steal=True)
+
+    def test_no_drop_mate(self):
+        self.play(mate=False, steal=True)
+
+    def test_normal_promotion(self):
+        self.play(mate=True, steal=False)
+
+    def test_no_drop_mate_and_normal_promotion(self):
+        self.play(mate=False, steal=False)
 
 
 if __name__ == "__main__":

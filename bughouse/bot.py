@@ -3,6 +3,7 @@ king attacks, and mate in one for either side. Enough to fill a seat."""
 import random
 
 from .engine import attackers, KING, WHITE
+from .game import TEAM, color_on
 
 VALUE = {"P": 1.0, "N": 2.6, "B": 2.4, "R": 3.2, "Q": 6.0, "K": 50.0}
 DROP_COST = {"P": 0.7, "N": 1.5, "B": 1.4, "R": 1.7, "Q": 3.0}
@@ -86,3 +87,14 @@ def choose(board, rng=random):
         if not _mates_in_one(c):
             return m
     return scored[0][1]
+
+
+def give_all(game, seat):
+    """A middle-board bot hands its captures to the partner with less in hand."""
+    team = TEAM[seat]
+    for piece in list(game.held[team]):
+        game.give(seat, piece, _needier(game, team))
+
+
+def _needier(game, team):
+    return min((0, 2), key=lambda b: sum(VALUE[t] * n for t, n in game.boards[b].pockets[color_on(team, b)].items()))

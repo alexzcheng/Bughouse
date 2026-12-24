@@ -4,11 +4,11 @@ Nothing here touches the network or reads the clock; callers pass `now`.
 """
 import random
 import secrets
+from itertools import permutations
 
-from .engine import WHITE
-from .game import Game, TEAM
+from .game import Game, seats_of
 from .rotation import order_losers, plan
-from .rules import STANDARD, describe
+from .rules import STANDARD, THREE_BOARDS, describe
 
 INTERMISSION = 10.0     # seconds between games
 REFILL = 5.0            # countdown once a short-handed table fills up
@@ -35,9 +35,9 @@ class Player:
 
 
 class Table:
-    def __init__(self, tid):
+    def __init__(self, tid, size=4):
         self.id = tid
-        self.seats = [None] * 4
+        self.seats = [None] * size
         self.state = "lobby"        # lobby | live | break | short
         self.game = None
         self.champs = []            # ids of the team that holds this table
@@ -48,15 +48,17 @@ class Table:
 
 
 class Room:
-    def __init__(self, code, public=True, tc="3+0"):
+    def __init__(self, code, public=True, tc="3+0", boards=2):
         self.code = code
         self.public = public
         self.tc = tc
-        self.rules = dict(STANDARD)     # for the next game to start
+        self.boards = boards            # 2 or 3; also the number of players per team
+        self.size = boards * 2          # players per table
+        self.rules = dict(THREE_BOARDS if boards == 3 else STANDARD)    # for the next game to start
         self.announced = []             # house rules the chat last mentioned
         self.players = {}
         self.queue = []             # everyone without a seat, longest wait first
-        self.tables = [Table(1)]
+        self.tables = [Table(1, self.size)]
         self.next_tid = 2
         self.running = False
         self.host = None
@@ -80,7 +82,8 @@ class Room:
         return None, None
 
     def names(self, ids):
-        return " & ".join(self.players[p].name for p in ids if p in self.players)
+        found = [self.players[p].name for p in ids if p in self.players]
+        return " & ".join([", ".join(found[:-1])] * (len(found) > 1) + found[-1:])
 
     def _enqueue(self, pid, now, front=False):
         if pid not in self.queue:
@@ -168,7 +171,7 @@ class Room:
     # -- lobby -------------------------------------------------------------
     def take_seat(self, pid, seat, now):
         """Before the first game anyone can pick a seat; a taken one swaps."""
-        if self.running or seat not in range(4):
+        if self.running or seat not in range(self.size):
             return
         t = self.tables[0]
         other = t.seats[seat]
@@ -186,7 +189,7 @@ class Room:
     def set_rules(self, changes):
         """Takes effect from the next game; games in progress keep their rules."""
         for k, v in changes.items():
-            if k in STANDARD and isinstance(v, bool):
+            if k in self.rules and isinstance(v, bool):
                 self.rules[k] = v
         self.dirty = True
 
@@ -209,11 +212,11 @@ class Room:
         if not self.running or any(t.state == "live" for t in self.tables):
             return
         order = [p for t in self.tables for p in t.champs] + self.queue
-        t = Table(self.next_tid)
+        t = Table(self.next_tid, self.size)
         self.next_tid += 1
-        seated = order[:4] + [None] * (4 - len(order[:4]))
-        t.seats = [seated[0], seated[2], seated[3], seated[1]]
-        self.queue = order[4:]
+        for seat, pid in zip(seats_of(0, self.boards) + seats_of(1, self.boards), order):
+            t.seats[seat] = pid
+        self.queue = order[self.size:]
         self.tables = [t]
         self.running = False
         for p in self.players.values():
@@ -227,7 +230,7 @@ class Room:
         t.number += 1
         t.losers = set()
         base, inc = TIME_CONTROLS[self.tc]
-        t.game = Game(base, inc, now, rules=self.rules)
+        t.game = Game(base, inc, now, rules=self.rules, boards=self.boards)
         house = describe(self.rules)
         if house != self.announced:
             self.log.append("House rules from this game: " + ", ".join(house) if house else "Back to standard rules")
@@ -238,18 +241,26 @@ class Room:
                 self.queue.remove(pid)
         self.dirty = True
 
-    def _seat_team(self, team, seats):
-        """Alternate colours: whoever had White last time gets Black."""
-        white, black = seats        # the two seats this team fills
-        a, b = team
-        pa, pb = self.players[a].last_color, self.players[b].last_color
-        if pa == WHITE and pb != WHITE or (pa is None and pb == 1):
-            a, b = b, a
-        return {white: a, black: b}
+    def _arrange(self, team, challengers):
+        """Seat both teams so that as few people as possible keep the colour they
+        had last time. With three boards one team has two Whites, so the teams
+        may also trade sides."""
+        def fit(ids, side):
+            """(people keeping their colour, their order over the boards)"""
+            seats = seats_of(side, self.boards)
+            return min(((sum(self.players[p].last_color == s % 2 for p, s in zip(order, seats)), order)
+                        for order in permutations(ids)), key=lambda f: f[0])
+        options = [(fit(team, side), fit(challengers, 1 - side), side) for side in (0, 1)]
+        (_, first), (_, second), side = min(options, key=lambda o: o[0][0] + o[1][0])
+        seats = [None] * self.size
+        for ids, s in ((first, side), (second, 1 - side)):
+            for seat, pid in zip(seats_of(s, self.boards), ids):
+                seats[seat] = pid
+        return seats
 
     def _game_over(self, t, now):
         res = t.game.result
-        teams = [[t.seats[0], t.seats[3]], [t.seats[1], t.seats[2]]]
+        teams = [[t.seats[s] for s in seats_of(side, self.boards)] for side in (0, 1)]
         w = res["winner"]
         if w is None:
             # A draw dethrones nobody. With no champions yet, toss a coin.
@@ -288,10 +299,10 @@ class Room:
         """Who plays next at each table that is between games."""
         queue = [p for p in self.queue if self.can_play(p)]
         return plan([(t.id, [c for c in t.champs if self.can_play(c)], t.losers)
-                     for t in self._open_tables()], queue, self.is_bot)
+                     for t in self._open_tables()], queue, self.is_bot, self.boards)
 
     def manage(self, now):
-        """Start due games, open tables when 4+ are waiting, fold spare ones."""
+        """Start due games, open tables when a tableful is waiting, fold spare ones."""
         if not self.running:
             return
         while True:
@@ -304,7 +315,7 @@ class Room:
                         t.state = "short"
                         self.dirty = True
                     total = sum(self.can_play(p) for p in self.players)
-                    if t.state == "short" and len(self.tables) > 1 and total < 4 * len(self.tables):
+                    if t.state == "short" and len(self.tables) > 1 and total < self.size * len(self.tables):
                         # Too few people for this many tables. Its champions go
                         # to the front, to challenge the other table together.
                         for c in reversed(t.champs):
@@ -325,14 +336,13 @@ class Room:
                         t.streak = 0
                     # A brand-new table has no champions until someone wins there.
                     t.champs = list(team) if t.champs else []
-                    seats = {**self._seat_team(team, (0, 3)), **self._seat_team(challengers, (2, 1))}
-                    self._start_game(t, [seats[i] for i in range(4)], now)
+                    self._start_game(t, self._arrange(team, challengers), now)
                     changed = True
                     break
             if changed:
                 continue
-            if len(rest) >= 4 and any(not self.is_bot(p) for p in rest[:4]):
-                t = Table(self.next_tid)
+            if len(rest) >= self.size and any(not self.is_bot(p) for p in rest[:self.size]):
+                t = Table(self.next_tid, self.size)
                 self.next_tid += 1
                 t.state, t.next_at = "break", now + REFILL
                 self.tables.append(t)
@@ -363,6 +373,14 @@ class Room:
         self.dirty = True       # also on failure, so the client snaps back
         return ok
 
+    def give(self, pid, piece, board, now):
+        """Three boards: a middle player hands a captured piece to a partner."""
+        t, seat = self.seat_of(pid)
+        if t and t.state == "live":
+            t.game.check_flags(now)
+            t.game.give(seat, piece, board)
+            self.dirty = True       # also on failure, so the client snaps back
+
     def resign(self, pid, now):
         t, seat = self.seat_of(pid)
         if t and t.state == "live":
@@ -384,7 +402,7 @@ class Room:
         elif all(self.is_bot(t.seats[i]) for i in g.draw_votes):
             g.draw_votes.clear()
         if first and not g.result:
-            self.log.append(f"{self.players[pid].name} offers a draw (all four must agree)")
+            self.log.append(f"{self.players[pid].name} offers a draw (all {'six' if self.boards == 3 else 'four'} must agree)")
         if g.result:
             self._game_over(t, now)
             self.manage(now)
@@ -405,7 +423,7 @@ class Room:
                 "game": t.game.snapshot(now, seat) if t.game else None,
             })
         return {
-            "code": self.code, "public": self.public, "tc": self.tc,
+            "code": self.code, "public": self.public, "tc": self.tc, "boards": self.boards,
             "rules": self.rules, "running": self.running,
             "host": self.host, "you": viewer, "queue": waiting, "tables": tables,
             "players": {p.id: {"name": p.name, "bot": p.bot, "on": p.connected, "sitOut": p.sit_out,

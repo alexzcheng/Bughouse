@@ -4,8 +4,8 @@ Squares are 0..63 with a1 = 0, b1 = 1, ... h8 = 63.  Pieces are single
 characters, upper case for White and lower case for Black, '.' for empty.
 
 Moves are strings: "e2e4", "N@f3" (drop) or "e7e8qd1": promote by taking the
-queen on d1 of the other board. With the "steal" rule off, or no other board
-attached, promotion is the ordinary "e7e8q" and the piece reverts to a pawn
+queen on d1 of the other board. With three boards the board's number follows
+("e7e8qd12"). With the "steal" rule off, or no other board attached, promotion is the ordinary "e7e8q" and the piece reverts to a pawn
 when captured.
 
 Captured pieces are *returned* from push(); the Game object is what hands them
@@ -93,7 +93,7 @@ class Board:
         self.turn = WHITE
         self.castling = set("KQkq")
         self.ep = None
-        self.other = None           # the board pieces are taken from on promotion
+        self.others = []            # [(move suffix, board)] pieces are taken from on promotion
         self.stolen = None          # square a piece was just taken from
         self.promoted = set()       # squares of pieces that revert to pawns when captured
         self.pockets = [dict.fromkeys(DROP_TYPES, 0), dict.fromkeys(DROP_TYPES, 0)]
@@ -133,7 +133,7 @@ class Board:
         o.turn = self.turn
         o.castling = set(self.castling)
         o.ep = self.ep
-        o.other = self.other
+        o.others = self.others
         o.stolen = self.stolen
         o.promoted = set(self.promoted)
         o.pockets = [dict(self.pockets[0]), dict(self.pockets[1])]
@@ -200,9 +200,10 @@ class Board:
                 self.castling -= set(flags)
 
     def _promotions(self):
-        if self.other is None or not self.rules["steal"]:
+        if not self.others or not self.rules["steal"]:
             return "qrbn"
-        return [self.other.b[s].lower() + NAMES[s] for s in self.other.takeable(self.turn)]
+        return [o.b[s].lower() + NAMES[s] + suffix
+                for suffix, o in self.others for s in o.takeable(self.turn)]
 
     # -- move generation ---------------------------------------------------
     def _pseudo(self):
