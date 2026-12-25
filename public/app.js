@@ -510,6 +510,7 @@ function render() {
   if (!S || $("room").hidden) return;
   const t = viewTable(), seat = mySeat(t), playing = seat >= 0, g = t.game, lobby = t.state === "lobby";
   $("room").classList.toggle("playing", playing); $("room").classList.toggle("trio", trio());
+  $("room").classList.toggle("setup", trio() && lobby);
   // Two small boards leave no room under them for the quick messages.
   if (trio() && signals.parentNode !== side) side.insertBefore(signals, feed);
   else if (!trio() && signals.parentNode !== cols[1].el) cols[1].el.append(signals);
@@ -644,21 +645,21 @@ function renderOverlay(t, seat) {
 function renderCard(t, seat) {
   if (t.state === "lobby") {
     const open = t.seats.filter((s) => !s).length, ready = t.seats.every((s) => s && canPlay(s));
-    return fill(card, ["lobby", S.tc, S.rules, S.host, open, ready, S.queue, S.players, t.seats], () => h("div.stack", null,
-      h("h2", null, "Set up the game", h("small", null, MODES[S.boards][1])),
+    return fill(card, ["lobby", S.tc, S.rules, S.host, open, ready, S.queue, S.players, t.seats], () => h("div.stack.lobby", null,
+      h("div.stack", null, h("h2", null, "Set up the game", h("small", null, MODES[S.boards][1])),
       h("div", null, h("span.lab", null, "Invite people with this link"),
         h("div.row", null, h("input.field", { readOnly: true, value: location.origin + "/r/" + S.code, "aria-label": "Invite link", onfocus: (e) => e.target.select() }),
           h("button.btn.small", { style: "flex:none", onclick: copyLink }, "Copy"))),
       h("div", null, h("span.lab", null, "Minutes + seconds per move"),
-        h("div.seg", null, TCS.map((tc) => h("button", { disabled: !isHost(), "aria-pressed": String(tc === S.tc), onclick: () => send({ t: "tc", tc }) }, tc)))),
-      h("div", null, ruleSwitches()),
-      isHost() ? [h("div.row", null,
+        h("div.seg", null, TCS.map((tc) => h("button", { disabled: !isHost(), "aria-pressed": String(tc === S.tc), onclick: () => send({ t: "tc", tc }) }, tc))))),
+      h("div.rules", null, ruleSwitches()),
+      h("div.stack", null, isHost() ? [h("div.row", null,
         h("button.btn", { onclick: () => send({ t: "bot" }) }, "Add a bot"),
         h("button.btn", { onclick: () => send({ t: "shuffle" }) }, "Shuffle teams")),
       h("button.btn.go", { disabled: !ready, onclick: () => send({ t: "start" }) }, open ? `Waiting for ${open} more` : "Start game")]
         : h("div.quiet", null, open ? `Waiting for ${open} more ${open === 1 ? "player" : "players"}.` : `Waiting for ${P(S.host)?.name} to start.`),
       h("div.quiet", null, trio() ? "Click a seat to take it. Each team has one player on every board." : "Click a seat to take it. Partners play opposite colours on the two boards."),
-      S.queue.length > 0 && h("div", null, h("span.lab", null, "Playing after the first game"), queueList())));
+      S.queue.length > 0 && h("div", null, h("span.lab", null, "Playing after the first game"), queueList()))));
   }
   const total = Object.keys(S.players).filter(canPlay).length, me = P(S.you), size = S.boards * 2, short = size * 2 - total;
   const open = t.state === "break" && ui.dismissed === t.id + "/" + t.number;
