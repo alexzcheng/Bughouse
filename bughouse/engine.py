@@ -8,9 +8,14 @@ queen on d1 of the other board. With three boards the board's number follows
 ("e7e8qd12"). With the "steal" rule off, or no other board attached, promotion is the ordinary "e7e8q" and the piece reverts to a pawn
 when captured.
 
+Castling is the king's own move, "e1g1". In Fischer random the king may already
+stand on or beside its destination, so there it is king takes own rook, "e1h1".
+
 Captured pieces are *returned* from push(); the Game object is what hands them
 to the partner's reserve on the other board.
 """
+
+import random
 
 from .rules import STANDARD
 
@@ -20,6 +25,21 @@ FILES = "abcdefgh"
 NAMES = [FILES[s % 8] + str(s // 8 + 1) for s in range(64)]
 INDEX = {n: i for i, n in enumerate(NAMES)}
 START = "RNBQKBNR" + "P" * 8 + "." * 32 + "p" * 8 + "rnbqkbnr"
+CORNERS = {"K": 7, "Q": 0, "k": 63, "q": 56}
+
+
+def shuffled(rng=random):
+    """One of the 960 Fischer random starts: bishops on opposite colours, the king
+    between the rooks, Black mirroring White."""
+    row = [None] * 8
+    row[rng.randrange(0, 8, 2)] = "B"
+    row[rng.randrange(1, 8, 2)] = "B"
+    for t in "QNN":
+        row[rng.choice([f for f in range(8) if not row[f]])] = t
+    for t in "RKR":
+        row[row.index(None)] = t
+    row = "".join(row)
+    return row + "P" * 8 + "." * 32 + "p" * 8 + row.lower()
 
 _ORTHO = [(1, 0), (-1, 0), (0, 1), (0, -1)]
 _DIAG = [(1, 1), (1, -1), (-1, 1), (-1, -1)]
@@ -62,6 +82,12 @@ def color_of(piece):
     return WHITE if piece.isupper() else BLACK
 
 
+def _castled(k, r):
+    """Where king and rook end up: the g and f files, or the c and d files."""
+    row = k // 8 * 8
+    return (row + 6, row + 5) if r > k else (row + 2, row + 3)
+
+
 def attackers(b, sq, by):
     """Squares of all `by`-coloured pieces attacking sq."""
     out = []
@@ -87,9 +113,10 @@ def attackers(b, sq, by):
 
 
 class Board:
-    def __init__(self, rules=STANDARD):
+    def __init__(self, rules=STANDARD, start=None):
         self.rules = rules
-        self.b = list(START)
+        self.b = list(start or START)
+        self._find_homes()
         self.turn = WHITE
         self.castling = set("KQkq")
         self.ep = None
@@ -101,6 +128,18 @@ class Board:
         self.ply = 0
 
     # -- setup / copy ------------------------------------------------------
+    def _find_homes(self):
+        """Where castling starts from: king squares, and a rook square per right."""
+        self.king_home, self.rook_home = (4, 60), CORNERS
+        if self.rules["fischer"]:
+            self.king_home, self.rook_home = (self.king(WHITE), self.king(BLACK)), {}
+            for k, rook, flags in zip(self.king_home, "Rr", ("KQ", "kq")):
+                row = k // 8 * 8
+                rooks = [s for s in range(row, row + 8) if self.b[s] == rook]
+                # Only the outermost rook on each side can castle.
+                self.rook_home.update({flags[0]: s for s in rooks if s > k})
+                self.rook_home.update({flags[1]: s for s in reversed(rooks) if s < k})
+
     @classmethod
     def from_fen(cls, fen, **rules):
         """FEN with an optional [pocket] suffix on the placement field."""
@@ -124,12 +163,14 @@ class Board:
         self.turn = WHITE if parts[1] == "w" else BLACK
         self.castling = set(parts[2]) - {"-"} if len(parts) > 2 else set()
         self.ep = INDEX.get(parts[3]) if len(parts) > 3 else None
+        self._find_homes()
         return self
 
     def copy(self):
         o = Board.__new__(Board)
         o.rules = self.rules
         o.b = self.b[:]
+        o.king_home, o.rook_home = self.king_home, self.rook_home
         o.turn = self.turn
         o.castling = set(self.castling)
         o.ep = self.ep
@@ -195,9 +236,9 @@ class Board:
 
     def _touch(self, *squares):
         """Castling rights end when a king or rook square changes."""
-        for sq, flags in ((4, "KQ"), (0, "Q"), (7, "K"), (60, "kq"), (56, "q"), (63, "k")):
-            if sq in squares:
-                self.castling -= set(flags)
+        for flag in list(self.castling):
+            if self.king_home[flag.islower()] in squares or self.rook_home.get(flag) in squares:
+                self.castling.remove(flag)
 
     def _promotions(self):
         if not self.others or not self.rules["steal"]:
@@ -255,18 +296,44 @@ class Board:
                             break
 
     def _castles(self):
+        """(from, to) for castling, when not in check."""
         b, us = self.b, self.turn
-        k = 4 if us == WHITE else 60
+        k = self.king_home[us]
         rook, king = ("R", "K") if us == WHITE else ("r", "k")
         if b[k] != king:
             return
-        for side, rsq, empty, path in (("K", k + 3, (k + 1, k + 2), (k + 1, k + 2)),
-                                       ("Q", k - 4, (k - 1, k - 2, k - 3), (k - 1, k - 2))):
-            flag = side if us == WHITE else side.lower()
-            if (flag in self.castling and b[rsq] == rook
-                    and all(b[s] == "." for s in empty)
-                    and not any(attackers(b, s, 1 - us) for s in path)):
-                yield k, path[1], ""
+        for flag in ("KQ", "kq")[us]:
+            r = self.rook_home.get(flag)
+            if flag not in self.castling or r is None or b[r] != rook:
+                continue
+            kd, rd = _castled(k, r)
+            walk = range(min(k, kd), max(k, kd) + 1)
+            if any(b[s] != "." and s not in (k, r) for s in (*walk, *range(min(r, rd), max(r, rd) + 1))):
+                continue
+            if any(attackers(b, s, 1 - us) for s in walk if s != k):
+                continue
+            # The rook may have been shielding the king from the side.
+            after = b[:]
+            after[k] = after[r] = "."
+            after[kd], after[rd] = king, rook
+            if not attackers(after, kd, 1 - us):
+                yield k, r if self.rules["fischer"] else kd
+
+    def castle(self, move):
+        """(king from, king to, rook from, rook to) if a legal move castles, else None."""
+        if move[1] == "@":
+            return None
+        s, d = INDEX[move[:2]], INDEX[move[2:4]]
+        if self.b[s] not in "Kk":
+            return None
+        if self.b[d] != "." and color_of(self.b[d]) == color_of(self.b[s]):
+            r = d
+        elif abs(d - s) == 2:
+            r = s + 3 if d > s else s - 4
+        else:
+            return None
+        kd, rd = _castled(s, r)
+        return s, kd, r, rd
 
     def _safe(self, s, d):
         """Would moving s->d leave our own king out of check?"""
@@ -282,7 +349,7 @@ class Board:
             checkers = self.checkers()
         out = [NAMES[s] + NAMES[d] + p for s, d, p in self._pseudo() if self._safe(s, d)]
         if not checkers:
-            out += [NAMES[s] + NAMES[d] for s, d, _ in self._castles()]
+            out += [NAMES[s] + NAMES[d] for s, d in self._castles()]
         return out
 
     def can_drop_on(self, t, s):
@@ -358,6 +425,16 @@ class Board:
             self.last, self.ep, self.turn = (None, d), None, 1 - us
             return None
 
+        castle = self.castle(move)
+        if castle:
+            s, d, rs, rd = castle
+            king, rook = b[s], b[rs]
+            b[s] = b[rs] = "."
+            b[d], b[rd] = king, rook
+            self._touch(s)
+            self.last, self.ep, self.turn = (s, d), None, 1 - us
+            return None
+
         s, d, promo = INDEX[move[:2]], INDEX[move[2:4]], move[4:5]
         piece, captured = b[s], b[d]
         capsq = d
@@ -377,9 +454,6 @@ class Board:
             if len(move) == 5:
                 self.promoted.add(d)
             b[d] = promo.upper() if us == WHITE else promo.lower()
-        if piece.upper() == "K" and abs(d - s) == 2:
-            rs, rd = (s + 3, s + 1) if d > s else (s - 4, s - 1)
-            b[rd], b[rs] = b[rs], "."
         self._touch(s, d)
         self.ep = (s + d) // 2 if piece.upper() == "P" and abs(d - s) == 16 else None
         self.last, self.turn = (s, d), 1 - us
@@ -392,7 +466,7 @@ class Board:
         s, d = INDEX[move[:2]], INDEX[move[2:4]]
         t = self.b[s].upper()
         capture = self.b[d] != "." or (t == "P" and s % 8 != d % 8)
-        if t == "K" and abs(d - s) == 2:
+        if self.castle(move):
             return "O-O" if d > s else "O-O-O"
         if t == "P":
             out = (NAMES[s][0] + "x" if capture else "") + NAMES[d]

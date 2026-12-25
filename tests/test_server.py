@@ -170,7 +170,7 @@ class EndToEnd(unittest.IsolatedAsyncioTestCase):
         cs[1].send(t="rules", set={"backRank": False})
         cs[0].send(t="rules", set={"dropMate": False, "backRank": "bogus", "nope": True})
         await until(lambda: cs[1].state["rules"]["dropMate"] is False)
-        self.assertEqual(cs[1].state["rules"], {"dropMate": False, "backRank": True, "steal": True})
+        self.assertEqual(cs[1].state["rules"], {"dropMate": False, "backRank": True, "steal": True, "fischer": False})
         cs[0].send(t="start")
         await until(lambda: cs[1].state["running"])
         cs[0].send(t="rules", set={"backRank": False})

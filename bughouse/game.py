@@ -6,7 +6,7 @@ Seats:  0 = board 0 White   1 = board 0 Black
 A team's colours alternate from board to board, so team 0 has seats 0, 3 (and 4)
 and team 1 has seats 1, 2 (and 5). With three boards, board 1 is the middle.
 """
-from .engine import INDEX, Board
+from .engine import INDEX, Board, shuffled
 from .rules import STANDARD, THREE_BOARDS
 
 TEAM = (0, 1, 1, 0, 0, 1)
@@ -25,7 +25,8 @@ class Game:
     def __init__(self, base, inc, now, countdown=3.0, rules=None, *, boards=2):
         # fixed for this game
         self.rules = {**(THREE_BOARDS if boards == 3 else STANDARD), **(rules or {})}
-        self.boards = [Board(self.rules) for _ in range(boards)]
+        start = shuffled() if self.rules["fischer"] else None       # the same on every board
+        self.boards = [Board(self.rules, start) for _ in range(boards)]
         self.link()
         self.inc = inc
         self.clocks = [[float(base)] * 2 for _ in self.boards]

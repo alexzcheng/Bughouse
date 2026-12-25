@@ -73,7 +73,7 @@ def choose(board, rng=random):
             if piece in "NB" and frm // 8 == home:
                 s += 0.5
             if piece == "K":
-                s += 1.0 if abs(to - frm) == 2 else -0.5
+                s += 1.0 if board.castle(m) else -0.5
             if piece == "Q" and board.ply < 12 and not captured:
                 s -= 0.4
         if c.last[1] in (27, 28, 35, 36):

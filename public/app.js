@@ -1,5 +1,5 @@
 import { installPieces, pieceClass } from "/pieces.js";
-import { BoardView, NAME, INDEX, START } from "/board.js";
+import { BoardView, NAME, INDEX, START, UNKNOWN } from "/board.js";
 import { play, isMuted, setMuted } from "/sound.js";
 import { RULES, houseRules } from "/rules.js";
 
@@ -222,6 +222,16 @@ function targetOf(g, seat) {
 }
 // The board a promotion takes its piece from.
 const sourceOf = (m, b) => m.length > 7 ? +m[7] : 1 - b;
+// King and rook squares, before and after, if a legal move castles (Board.castle on the server).
+function castleOf(pos, mv) {
+  if (mv[1] === "@") return null;
+  const from = INDEX(mv), to = INDEX(mv.slice(2, 4)), rook = { K: "R", k: "r" }[pos[from]];
+  if (!rook) return null;
+  const r = pos[to] === rook ? to : Math.abs(to - from) === 2 ? (to > from ? from + 3 : from - 4) : null;
+  if (r === null) return null;
+  const row = from & ~7, [k, t] = r > from ? [6, 5] : [2, 3];
+  return { from, to: row + k, rook: r, rookTo: row + t };
+}
 const elapsed = () => performance.now() - recvAt;
 const canPlay = (id) => P(id) && P(id).on && !P(id).sitOut;
 const isHost = () => S.host === S.you;
@@ -263,7 +273,9 @@ const act = {
   },
   own(x, ch) { return ch !== "." && (ch === ch.toUpperCase()) === (x.c === 0); },
   options(x, sel, to) {
-    return x.g.legal.filter((m) => sel.drop ? m === sel.drop + "@" + NAME(to) : m.slice(0, 4) === NAME(sel.from) + NAME(to));
+    const found = x.g.legal.filter((m) => sel.drop ? m === sel.drop + "@" + NAME(to) : m.slice(0, 4) === NAME(sel.from) + NAME(to));
+    // In Fischer random, moving the king to where castling puts it works too, unless it can simply step there.
+    return found.length || sel.drop ? found : x.g.legal.filter((m) => m.startsWith(NAME(sel.from)) && castleOf(x.bd.pos, m)?.to === to);
   },
   attempt(x, sel, to) {
     this.sel = null;
@@ -307,18 +319,18 @@ const act = {
     // Show it straight away; the server's next state confirms or reverts it.
     this.steal = null;
     const { bd, c, g, b } = x, pos = [...bd.pos], to = INDEX(mv.slice(2, 4));
-    const mineLeft = clockOf(g, b, c)[0], took = pos[to] !== ".";
+    const mineLeft = clockOf(g, b, c)[0], castle = castleOf(pos, mv), took = !castle && pos[to] !== ".";
     if (mv[1] === "@") { pos[to] = c ? mv[0].toLowerCase() : mv[0]; bd.pockets[c][mv[0]]--; bd.last = [null, to]; }
-    else {
+    else if (castle) {
+      const king = pos[castle.from], rook = pos[castle.rook];
+      pos[castle.from] = pos[castle.rook] = "."; pos[castle.to] = king; pos[castle.rookTo] = rook;
+      bd.last = [castle.from, castle.to];
+    } else {
       const from = INDEX(mv), ch = pos[from];
       pos[to] = mv[4] ? (c ? mv[4] : mv[4].toUpperCase()) : ch; pos[from] = "."; bd.last = [from, to];
       const kept = bd.promoted.includes(from) || mv.length === 5;
       bd.promoted = bd.promoted.filter((s) => s !== from && s !== to);
       if (kept) bd.promoted.push(to);
-      if (ch.toUpperCase() === "K" && Math.abs(to - from) === 2) {
-        const [rf, rt] = to > from ? [from + 3, from + 1] : [from - 4, from - 1];
-        pos[rt] = pos[rf]; pos[rf] = ".";
-      }
     }
     if (mv.length > 5) {
       const o = g.boards[sourceOf(mv, b)], s = INDEX(mv.slice(5, 7));
@@ -358,7 +370,8 @@ const act = {
     if (this.steal || this.promo) { this.closePromo(); this.steal = this.sel = null; return render(); }
     if (s === null) return;
     const mine = this.own(x, x.bd.pos[s]);
-    if (this.sel && this.sel.from !== s && !mine) return this.attempt(x, this.sel, s);
+    const castles = mine && x.turn && this.sel && !this.sel.drop && this.options(x, this.sel, s).length > 0;
+    if (this.sel && this.sel.from !== s && (!mine || castles)) return this.attempt(x, this.sel, s);
     if (!mine) { this.sel = this.pre = null; return render(); }
     this.pre = null;
     this.startDrag(e, { from: s }, this.sel?.from === s);
@@ -415,7 +428,11 @@ const act = {
       if (this.sel.from !== undefined) out.push([this.sel.from, "hl"]);
       if (x.turn && prefs.dots) {
         const head = this.sel.drop ? this.sel.drop + "@" : NAME(this.sel.from), seen = new Set();
-        for (const m of x.g.legal) if (m.startsWith(head)) seen.add(INDEX(m.slice(2, 4)));
+        for (const m of x.g.legal) if (m.startsWith(head)) {
+          seen.add(INDEX(m.slice(2, 4)));
+          const castle = castleOf(x.bd.pos, m);
+          if (castle && castle.to !== castle.from) seen.add(castle.to);
+        }
         for (const s of seen) out.push([s, x.bd.pos[s] === "." ? "dot" : "ring"]);
       }
     }
@@ -526,7 +543,7 @@ function render() {
     const bottom = TEAM[b * 2] === team ? 0 : 1, bd = g?.boards[b];
     layout[i] = { b, bottom };
     col.view.orient(bottom === 1);
-    col.view.setPosition(bd?.pos || START, bd?.last, bd?.promoted);
+    col.view.setPosition(bd?.pos || (S.rules.fischer ? UNKNOWN : START), bd?.last, bd?.promoted);
     const x = i === 0 ? act.ctx() : null, marks = [];
     if (bd?.last) for (const s of bd.last) if (s !== null) marks.push([s, "hl"]);
     if (bd && bd.check !== null) marks.push([bd.check, "chk"]);

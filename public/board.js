@@ -3,6 +3,8 @@ import { pieceClass } from "/pieces.js";
 export const NAME = (s) => "abcdefgh"[s & 7] + ((s >> 3) + 1);
 export const INDEX = (n) => n.charCodeAt(0) - 97 + (n.charCodeAt(1) - 49) * 8;
 export const START = "RNBQKBNR" + "P".repeat(8) + ".".repeat(32) + "p".repeat(8) + "rnbqkbnr";
+// Before a Fischer random game nobody knows the back row yet.
+export const UNKNOWN = START.replace(/[^Pp]/g, ".");
 const SLIDE = 100;      // ms
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
 const div = (cls) => { const e = document.createElement("div"); e.className = cls; return e; };

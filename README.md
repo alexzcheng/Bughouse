@@ -45,6 +45,16 @@ The host can switch three rules off, starting with the next game:
 | Drop on opponent's back rank | You can still drop on your own back rank |
 | Steal promotion | Promote to any piece, as in chess. It carries a gold dot and turns back into a pawn when captured |
 
+### Fischer random
+
+Off by default. Switched on, every game starts from a new shuffled back row (one of the 960 Fischer
+random positions), the same on every board, with Black mirroring White. Pieces, drops and
+promotions work as usual.
+
+To castle, move your king onto your rook. King and rook land on their normal castling squares (g and
+f files, or c and d), wherever they started. Neither may have moved, every square they cross must be
+empty apart from the two of them, and the king can't start in, cross or land in check.
+
 ### Six players, three boards
 
 Pick "6 player" on the home page. Two teams of three have one player on every board, and a team's
