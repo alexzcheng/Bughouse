@@ -1,12 +1,12 @@
 import { pieceClass } from "/pieces.js";
+import { still, scoop, ring, setDown, hop, topple, LAUNCH } from "/motion.js";
 
 export const NAME = (s) => "abcdefgh"[s & 7] + ((s >> 3) + 1);
 export const INDEX = (n) => n.charCodeAt(0) - 97 + (n.charCodeAt(1) - 49) * 8;
 export const START = "RNBQKBNR" + "P".repeat(8) + ".".repeat(32) + "p".repeat(8) + "rnbqkbnr";
 // Before a Fischer random game nobody knows the back row yet.
 export const UNKNOWN = START.replace(/[^Pp]/g, ".");
-const SLIDE = 100;      // ms
-const calm = matchMedia("(prefers-reduced-motion: reduce)");
+const SLIDE = 140;      // ms
 const div = (cls) => { const e = document.createElement("div"); e.className = cls; return e; };
 
 export class BoardView {
@@ -31,6 +31,8 @@ export class BoardView {
     const [x, y] = this.xy(s);
     return `translate(${x * 100}%, ${y * 100}%)`;
   }
+  // Pieces are placed with the translate property: rotate and scale then turn about the piece, not the board.
+  spot(s) { return this.xy(s).map((n) => n * 100 + "%").join(" "); }
   squareAt(cx, cy) {
     const r = this.el.getBoundingClientRect();
     const x = Math.floor((cx - r.left) / r.width * 8), y = Math.floor((cy - r.top) / r.height * 8);
@@ -61,7 +63,6 @@ export class BoardView {
     const gone = new Map(), added = [];
     for (const [s, p] of this.pieces) if (pos[s] !== p.ch) { gone.set(s, p); this.pieces.delete(s); }
     for (let s = 0; s < 64; s++) if (pos[s] !== "." && !this.pieces.has(s)) added.push(s);
-    let sliding = false;
     for (const s of added) {
       const ch = pos[s], arrived = last && last[1] === s;
       // Reuse the element that left another square, so it slides over.
@@ -75,29 +76,48 @@ export class BoardView {
         gone.delete(from);
         el.className = "pc " + pieceClass(ch);
         // A piece let go by hand is already there: it just settles, no slide.
-        if (from === this.dragging) this.dragging = null;
-        else if (!fresh && this.slide(el, from, s)) sliding = true;
+        if (from === this.dragging) { this.dragging = null; setDown(el); }
+        else if (!fresh) this.slide(el, from, s);
       } else {
         el = div("pc " + pieceClass(ch));
         this.el.append(el);
       }
-      el.style.transform = this.at(s);
+      el.style.translate = this.spot(s);
       this.pieces.set(s, { ch, el });
     }
     for (const [s, p] of this.pieces) p.el.classList.toggle("was", promoted.includes(s));
-    // A captured piece stays put until the capturing piece reaches it.
+    const live = last && !fresh && added.includes(last[1]);
+    // Dropped in: set down on the square, and like any cup it leaves a ring.
+    if (live && last[0] === null) {
+      setDown(this.pieces.get(last[1]).el, !this.byHand);
+      ring(this.el, this.at(last[1]), last[1] * 67 % 360);
+    }
     for (const [s, p] of gone) {
-      if (sliding && last && last[1] === s) setTimeout(() => p.el.remove(), SLIDE * .7);
+      // What is left over was taken (en passant, from beside the arrival). It lies there until the spatula has it.
+      if (live && !still()) { this.take(s, p); setTimeout(() => p.el.remove(), LAUNCH + 12); }
       else p.el.remove();
     }
   }
+  // sends(piece, box): app.js says which way a taken piece travels, and throws it there.
+  take(s, p) {
+    const r = this.el.getBoundingClientRect(), [x, y] = this.xy(s), w = r.width / 8, white = p.ch === p.ch.toUpperCase();
+    const right = this.sends ? this.sends(pieceClass(p.ch), p.el.classList.contains("was"), new DOMRect(r.left + x * w, r.top + y * w, w, w)) : true;
+    scoop(this.el, this.at(s), white !== !!this.flip, right);
+  }
 
   slide(el, from, to) {
-    if (calm.matches || document.hidden) return false;
+    if (still()) return false;
     el.getAnimations().forEach((a) => a.cancel());
-    el.animate([{ transform: this.at(from), zIndex: 5 }, { transform: this.at(to), zIndex: 5 }],
-      { duration: SLIDE, easing: "cubic-bezier(.2, .6, .35, 1)" });
+    el.animate([{ translate: this.spot(from), zIndex: 5 }, { translate: this.spot(to), zIndex: 5 }], { duration: SLIDE, easing: "cubic-bezier(.3, .1, .2, 1)" });
+    if (/N$/.test(el.className)) hop(el, SLIDE + 30);
     return true;
+  }
+  // s: the square of a king that has been mated, or null.
+  fall(s) {
+    if (s === (this.fallen ?? null)) return;
+    if (this.fallen != null) this.pieces.get(this.fallen)?.el.classList.remove("down");
+    this.fallen = s;
+    if (s !== null && this.pieces.has(s)) topple(this.pieces.get(s).el);
   }
 
   // list of [square, class]
@@ -117,12 +137,12 @@ export class BoardView {
     const r = this.el.getBoundingClientRect(), c = r.width / 8;
     p.el.getAnimations().forEach((a) => a.cancel());
     p.el.classList.add("drag");
-    p.el.style.transform = `translate(${cx - r.left - c / 2}px, ${cy - r.top - c / 2}px)`;
+    p.el.style.translate = `${cx - r.left - c / 2}px ${cy - r.top - c / 2}px`;
   }
   // Put a dragged piece back on its square (after a move it is already placed).
   endDrag() {
     const p = this.pieces.get(this.dragging);
-    if (p) { p.el.classList.remove("drag"); p.el.style.transform = this.at(this.dragging); }
+    if (p) { p.el.classList.remove("drag"); p.el.style.translate = this.spot(this.dragging); }
     this.dragging = null;
   }
 }
