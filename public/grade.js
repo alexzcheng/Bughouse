@@ -166,8 +166,8 @@ export class Review {
       const one = async () => {
         for (let i; alive() && (i = left.shift()) !== undefined;) {
           const total = this.total(this.frames[i]), step = this.steps[i], grade = !step ? null : step.m ? this.judge(i) : this.judgeGift(i);
-          // However it ended, the last point is the result.
-          const odds = i < this.steps.length ? chance(await total) : won === null ? 50 : won ? 0 : 100;
+          // After checkmate the result is all that counts. Any other ending leaves a position to judge.
+          const odds = i === this.steps.length && this.game.result.reason === "checkmate" ? (won ? 0 : 100) : chance(await total);
           const g = await grade;
           this.odds[i] = odds;
           if (g) this.grades[i] = g;
