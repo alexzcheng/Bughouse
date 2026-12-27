@@ -85,7 +85,7 @@ export class Review {
     this.pass = 0; this.ticked = new Set();         // how far the work has got
     this.version = 0; this.done = false;
   }
-  seat(i) { const s = this.steps[i]; return s.b * 2 + this.frames[i][s.b].turn; }
+  seat(i) { const s = this.steps[i]; return s.m ? s.b * 2 + this.frames[i][s.b].turn : s.seat; }
   nodes(share = 1) { return "nodes " + Math.round(Review.PASSES[this.pass] * share); }
   get progress() {
     const all = Review.PASSES.reduce((a, b) => a + b, 0), before = Review.PASSES.slice(0, this.pass).reduce((a, b) => a + b, 0);
@@ -118,6 +118,13 @@ export class Review {
     }
     return got;
   }
+  // What some pieces add to a team's side of a board, in centipawns.
+  async gain(state, hand, types, share) {
+    const pockets = state.pockets.map((q) => ({ ...q }));
+    for (const t of types) pockets[hand][t]++;
+    const [was, now] = await Promise.all([this.look(state, share), this.look({ ...state, pockets }, share)]);
+    return Math.max(0, Math.min(1500, (now.pts - was.pts) * (state.turn === hand ? 1 : -1)));
+  }
   // What those pieces are worth there, in centipawns for the player to move on board b.
   async parcel(frame, b, got) {
     const us = frame[b].turn;
@@ -126,13 +133,7 @@ export class Review {
       if (!got[c].length) continue;
       const seat = b * 2 + c, team = TEAM[seat];
       let most = 0;
-      for (const o of this.target(seat)) {
-        const state = frame[o], hand = (team + o) & 1, pockets = state.pockets.map((q) => ({ ...q }));
-        for (const t of got[c]) pockets[hand][t]++;
-        const [was, now] = await Promise.all([this.look(state, .3), this.look({ ...state, pockets }, .3)]);
-        const gain = (now.pts - was.pts) * (state.turn === hand ? 1 : -1);
-        most = Math.max(most, Math.min(1500, gain));
-      }
+      for (const o of this.target(seat)) most = Math.max(most, await this.gain(frame[o], (team + o) & 1, got[c], .3));
       sum += c === us ? most : -most;
     }
     return sum;
@@ -155,7 +156,7 @@ export class Review {
       const left = [...Array(this.steps.length + 1).keys()].filter((i) => !this.ticked.has(i));
       const one = async () => {
         for (let i; alive() && (i = left.shift()) !== undefined;) {
-          const total = this.total(this.frames[i]), grade = this.steps[i]?.m ? this.judge(i) : null;
+          const total = this.total(this.frames[i]), step = this.steps[i], grade = !step ? null : step.m ? this.judge(i) : this.judgeGift(i);
           // However it ended, the last point is the result.
           const odds = i < this.steps.length ? chance(await total) : won === null ? 50 : won ? 0 : 100;
           const g = await grade;
@@ -173,6 +174,16 @@ export class Review {
     engine.trim();
     told();
   }
+
+  // The middle player's choice of board: the piece is tried on both, as things stood when it was handed over.
+  // Searched three times as deep as a move: any less and the better board changes from one run to the next.
+  async judgeGift(i) {
+    const { seat, give, to } = this.steps[i], frame = this.frames[i], team = TEAM[seat], other = 2 - to;
+    const [here, there, total] = await Promise.all([...[to, other].map((o) => this.gain(frame[o], (team + o) & 1, [give], 3)), this.total(frame)]);
+    const now = team ? -total : total, loss = Math.max(0, chance(now + there) - chance(now + here));
+    return { grade: this.scale(loss), loss, here, there, other };
+  }
+  scale(loss) { return loss < .5 ? "best" : loss < 2 ? "excellent" : loss < 5 ? "good" : loss < 10 ? "inaccuracy" : loss < 20 ? "mistake" : "blunder"; }
 
   async judge(i) {
     const s = this.steps[i], frame = this.frames[i], state = frame[s.b], after = this.frames[i + 1], us = state.turn, sign = TEAM[s.b * 2 + us] === 0 ? 1 : -1;
@@ -196,7 +207,7 @@ export class Review {
     const loss = same || mates ? 0 : Math.max(0, could - did);
     Object.assign(out, { loss, had: could, has: did, best: best.move, bestSan: san(state, best.move), same });
     if (worth > 80 && this.swaps(state, [mv])[us].length) out.sent = [this.swaps(state, [mv])[us][0], worth];
-    let grade = loss < .5 ? "best" : loss < 2 ? "excellent" : loss < 5 ? "good" : loss < 10 ? "inaccuracy" : loss < 20 ? "mistake" : "blunder";
+    let grade = this.scale(loss);
     if (loss < 2 && !mates && s.legal > 3) grade = await this.special(i, grade, did, others, state, after[s.b], mv, best, same) || grade;
     return { ...out, grade };
   }
@@ -217,7 +228,7 @@ export class Review {
   // ---- summing up
   players() {
     return this.game.names.map((name, seat) => {
-      const mine = this.grades.filter((g, i) => g && this.seat(i) === seat);
+      const mine = this.grades.filter((g, i) => g && this.steps[i].m && this.seat(i) === seat);       // moves only
       const counts = Object.fromEntries(Object.keys(GRADES).map((k) => [k, mine.filter((g) => g.grade === k).length]));
       // Lichess's accuracy: per move from the chances it lost, then the plain and harmonic means averaged.
       const each = mine.filter((g) => g.grade !== "forced").map((g) => Math.max(3, Math.min(100, 103.1668 * Math.exp(-.04354 * g.loss) - 3.1669)));
@@ -228,6 +239,11 @@ export class Review {
   explain(i) {
     const g = this.grades[i], s = this.steps[i];
     if (!g) return "";
+    if (!s.m) {
+      const worth = (cp) => cp < 10 ? "almost nothing" : `about +${(cp / 100).toFixed(1)}`, a = worth(g.here), b = worth(g.there), on = `on board ${s.to + 1}`, off = `on board ${g.other + 1}`;
+      const both = a === b ? `The ${WORD[s.give]} is worth ${a} on either board.` : `The ${WORD[s.give]} is worth ${a} ${on} and ${b.replace(/^about /, a[1] === "b" ? "" : "about ")} ${off}.`;
+      return both + (g.loss < 2 ? (g.there > g.here + 20 ? " Either board was fine here." : "") : ` Better was board ${g.other + 1}.`);
+    }
     const cost = Math.round(g.loss), then = this.target(this.seat(i));
     const say = {
       brilliant: "A sacrifice that works, and an easy one to miss.", great: "The only move that holds it together.", best: "The best move on the board.",

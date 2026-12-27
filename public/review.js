@@ -5,7 +5,7 @@ import { Review, GRADES } from "/grade.js";
 import { gauge, setGauge, forWhite } from "/live.js";
 import * as engine from "/engine.js";
 
-const TYPES = ["P", "N", "B", "R", "Q"];
+const TYPES = ["P", "N", "B", "R", "Q"], WORD = { P: "pawn", N: "knight", B: "bishop", R: "rook", Q: "queen" };
 const REASON = { checkmate: "by checkmate", timeout: "on time", resignation: "by resignation", abandonment: "because a player left", repetition: "by repetition", agreement: "by agreement" };
 const reviews = new Map();              // game id -> Review, kept while the page is open
 const clock = (t) => t < 20 ? `0:${t.toFixed(1).padStart(4, "0")}` : `${Math.floor(Math.ceil(t) / 60)}:${String(Math.ceil(t) % 60).padStart(2, "0")}`;
@@ -85,7 +85,7 @@ export class ReviewScreen {
     this.draw();
   }
   draw() {
-    const r = this.r, i = this.at, frame = r.frames[i], step = r.steps[i - 1], g = step?.m && r.grades[i - 1];
+    const r = this.r, i = this.at, frame = r.frames[i], step = r.steps[i - 1], g = step && r.grades[i - 1];
     const front = this.cols.find((c) => step?.m && c.b === step.b);
     if (front || !i) for (const c of this.cols) c.el.classList.toggle("ahead", c === (front || this.cols[0]));
     for (const c of this.cols) {
@@ -135,10 +135,13 @@ export class ReviewScreen {
     });
   }
   drawNote(step, g) {
-    const r = this.r, name = step && r.game.names[step.m ? r.seat(this.at - 1) : step.seat];
+    const r = this.r, name = step && r.game.names[r.seat(this.at - 1)];
     fill(this.note, [this.at, g, this.failed], () => {
       if (!step) return h("p", null, "The opening position.");
-      if (!step.m) return h("p", null, `${name} hands the ${{ P: "pawn", N: "knight", B: "bishop", R: "rook", Q: "queen" }[step.give]} to ${r.game.names[step.to * 2 + ((engine.TEAM[step.seat] + step.to) & 1)]}.`);
+      if (!step.m) {
+        const what = `${name} hands the ${WORD[step.give]} to ${r.game.names[step.to * 2 + ((engine.TEAM[step.seat] + step.to) & 1)]}`;
+        return g ? [h("b", null, badge(g.grade), h("span", null, `${what} `, h("em", { className: g.grade }, GRADES[g.grade][0]))), h("p", null, r.explain(this.at - 1))] : h("p", null, what + ".");
+      }
       if (this.failed) return [h("b", null, `${name}: ${step.san}`), h("p", null, "This browser can't run Stockfish, so there are no grades. You can still step through the game.")];
       if (!g) return [h("b", null, `${name}: ${step.san}`), h("p", null, "Not analysed yet.")];
       return [h("b", null, badge(g.grade), h("span", null, `${step.san} `, h("em", { className: g.grade }, GRADES[g.grade][0]))),
@@ -171,7 +174,7 @@ export class ReviewScreen {
         if (col <= last) row++;
         last = col;
         const b = h("button" + (s.m ? "" : ".hand"), { style: `grid-area:${row}/${col + 1}`, onclick: () => this.go(i + 1) },
-          h("span", null, s.m ? s.san : `gets ${{ P: "pawn", N: "knight", B: "bishop", R: "rook", Q: "queen" }[s.give]}`));
+          h("span", null, s.m ? s.san : `+ ${WORD[s.give]}`));
         b.dataset.c = s.m ? r.seat(i) & 1 : "";
         rail.append(b); this.links[i + 1] = b;
       });
