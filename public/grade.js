@@ -5,8 +5,8 @@ import * as engine from "/engine.js";
 const { TEAM, points, chance, forTeam0 } = engine;
 
 export const GRADES = {
-  brilliant: ["Brilliant", "!!"], great: ["Great", "!"], best: ["Best", "★"], excellent: ["Excellent", "✓"], good: ["Good", "•"],
-  forced: ["Forced", "→"], inaccuracy: ["Inaccuracy", "?!"], mistake: ["Mistake", "?"], blunder: ["Blunder", "??"],
+  brilliant: ["Brilliant", "!!"], great: ["Great", "!"], best: ["Best", "", "star"], excellent: ["Excellent", "", "check"], good: ["Good", "", "dot"],
+  forced: ["Forced", "", "arrow"], inaccuracy: ["Inaccuracy", "?!"], mistake: ["Mistake", "?"], blunder: ["Blunder", "??"],
 };
 const WORTH = { P: 1, N: 3, B: 3, R: 5, Q: 9, K: 99 };
 const WORD = { P: "pawn", N: "knight", B: "bishop", R: "rook", Q: "queen" };
@@ -234,10 +234,9 @@ export class Review {
       excellent: "Almost as good as the best move.", good: "A solid move, but there was a better one.", forced: "The only legal move.",
       inaccuracy: `A little off. It cost ${cost}% of the winning chances.`, mistake: `This cost ${cost}% of the winning chances.`, blunder: `This threw away ${cost}% of the winning chances.`,
     }[g.grade];
-    if (s.san.endsWith("#")) return "Checkmate. Order's up.";
+    if (s.san.endsWith("#")) return "Checkmate.";
     return say + (g.sent ? ` The ${WORD[g.sent[0]]} it sends is worth about +${(g.sent[1] / 100).toFixed(1)} on board ${then.length > 1 ? "1 or 3" : then[0] + 1}.` : "");
   }
 }
 // Positions per search, each time round. Going deeper takes much longer and barely changes the grades.
 Review.PASSES = [10000, 50000];
-export const letter = (a) => a === null ? "–" : a >= 95 ? "A+" : a >= 88 ? "A" : a >= 78 ? "B" : a >= 68 ? "C" : a >= 55 ? "D" : "F";

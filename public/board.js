@@ -1,12 +1,11 @@
 import { pieceClass } from "/pieces.js";
-import { still, scoop, ring, setDown, hop, topple, LAUNCH } from "/motion.js";
+import { still, slide, setDown, topple, LAUNCH } from "/motion.js";
 
 export const NAME = (s) => "abcdefgh"[s & 7] + ((s >> 3) + 1);
 export const INDEX = (n) => n.charCodeAt(0) - 97 + (n.charCodeAt(1) - 49) * 8;
 export const START = "RNBQKBNR" + "P".repeat(8) + ".".repeat(32) + "p".repeat(8) + "rnbqkbnr";
 // Before a Fischer random game nobody knows the back row yet.
 export const UNKNOWN = START.replace(/[^Pp]/g, ".");
-const SLIDE = 140;      // ms
 const div = (cls) => { const e = document.createElement("div"); e.className = cls; return e; };
 
 export class BoardView {
@@ -26,10 +25,6 @@ export class BoardView {
   xy(s) {
     const f = s & 7, r = s >> 3;
     return this.flip ? [7 - f, r] : [f, 7 - r];
-  }
-  at(s) {
-    const [x, y] = this.xy(s);
-    return `translate(${x * 100}%, ${y * 100}%)`;
   }
   // Pieces are placed with the translate property: rotate and scale then turn about the piece, not the board.
   spot(s) { return this.xy(s).map((n) => n * 100 + "%").join(" "); }
@@ -87,30 +82,22 @@ export class BoardView {
     }
     for (const [s, p] of this.pieces) p.el.classList.toggle("was", promoted.includes(s));
     const live = last && !fresh && added.includes(last[1]);
-    // Dropped in: set down on the square, and like any cup it leaves a ring.
-    if (live && last[0] === null) {
-      setDown(this.pieces.get(last[1]).el, !this.byHand);
-      ring(this.el, this.at(last[1]), last[1] * 67 % 360);
-    }
+    if (live && last[0] === null) setDown(this.pieces.get(last[1]).el, !this.byHand);
     for (const [s, p] of gone) {
-      // What is left over was taken (en passant, from beside the arrival). It lies there until the spatula has it.
+      // What is left over was taken (en passant, from beside the arrival). It stays until the other piece is nearly on it.
       if (live && !still()) { this.take(s, p); setTimeout(() => p.el.remove(), LAUNCH + 12); }
       else p.el.remove();
     }
   }
-  // sends(piece, box): app.js says which way a taken piece travels, and throws it there.
+  // sends(piece, promoted, box): app.js carries a taken piece to the reserve it goes to.
   take(s, p) {
-    const r = this.el.getBoundingClientRect(), [x, y] = this.xy(s), w = r.width / 8, white = p.ch === p.ch.toUpperCase();
-    const right = this.sends ? this.sends(pieceClass(p.ch), p.el.classList.contains("was"), new DOMRect(r.left + x * w, r.top + y * w, w, w)) : true;
-    scoop(this.el, this.at(s), white !== !!this.flip, right);
+    const r = this.el.getBoundingClientRect(), [x, y] = this.xy(s), w = r.width / 8;
+    this.sends?.(pieceClass(p.ch), p.el.classList.contains("was"), new DOMRect(r.left + x * w, r.top + y * w, w, w));
   }
 
   slide(el, from, to) {
-    if (still()) return false;
     el.getAnimations().forEach((a) => a.cancel());
-    el.animate([{ translate: this.spot(from), zIndex: 5 }, { translate: this.spot(to), zIndex: 5 }], { duration: SLIDE, easing: "cubic-bezier(.3, .1, .2, 1)" });
-    if (/N$/.test(el.className)) hop(el, SLIDE + 30);
-    return true;
+    slide(el, this.spot(from), this.spot(to), Math.hypot((from & 7) - (to & 7), (from >> 3) - (to >> 3)));
   }
   // s: the square of a king that has been mated, or null.
   fall(s) {

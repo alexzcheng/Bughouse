@@ -19,7 +19,7 @@ from bughouse.room import MAX_PEOPLE, TIME_CONTROLS, Room
 from bughouse.ws import Closed, WebSocket, accept_key
 
 PUBLIC = Path(__file__).resolve().parent / "public"
-TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
+TYPES = {".jpg": "image/jpeg", ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml",
          ".wasm": "application/wasm", ".txt": "text/plain; charset=utf-8"}
 # The analysis engine runs in the browser on shared memory, which browsers only
@@ -325,7 +325,7 @@ async def on_connection(reader, writer):
             status, body = "405 Method Not Allowed", b"Method not allowed"
         elif path == "/" or re.fullmatch(r"/r/[A-Za-z]{1,8}", path):
             status, ctype, body = "200 OK", TYPES[".html"], (PUBLIC / "index.html").read_bytes()
-        elif re.fullmatch(r"/[\w-]+\.(css|js|svg)", path) and (PUBLIC / path[1:]).is_file():
+        elif re.fullmatch(r"/[\w-]+\.(css|js|svg|jpg)", path) and (PUBLIC / path[1:]).is_file():
             f = PUBLIC / path[1:]
             status, ctype, body = "200 OK", TYPES[f.suffix], f.read_bytes()
         elif re.fullmatch(r"/fairy-stockfish-[\d.]+/[A-Za-z][A-Za-z.]*", path) and (PUBLIC / path[1:]).is_file():

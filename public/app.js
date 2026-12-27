@@ -1,19 +1,14 @@
 import { installPieces, pieceClass } from "/pieces.js";
 import { BoardView, NAME, INDEX, START, UNKNOWN } from "/board.js";
-import { play, isMuted, setMuted, audio } from "/sound.js";
+import { play, soundOf, isMuted, setMuted } from "/sound.js";
 import { RULES, houseRules } from "/rules.js";
-import { toss, deliver, swing, passWindow, still } from "/motion.js";
-import { neon, coaster, jukebox, interior, COIL } from "/art.js";
-import { kitchen, call } from "/kitchen.js";
-import * as music from "/music.js";
-import { h, fill } from "/dom.js";
-import { Live, tube, pour, forWhite } from "/live.js";
+import { carry, deliver } from "/motion.js";
+import { h, fill, icon } from "/dom.js";
+import { Live, gauge, setGauge, forWhite } from "/live.js";
 import { ReviewScreen } from "/review.js";
 import * as engine from "/engine.js";
 
 const $ = (id) => document.getElementById(id);
-document.documentElement.style.setProperty("--coil", `url("data:image/svg+xml,${encodeURIComponent(COIL)}")`);
-document.querySelector(".logo").innerHTML = neon(9);
 // Seat = board * 2 + colour. A team's colours alternate from board to board.
 const TEAM = [0, 1, 1, 0, 0, 1];
 const seatOn = (team, b) => b * 2 + ((team + b) & 1);
@@ -23,7 +18,7 @@ const WORD = { P: "pawn", N: "knight", B: "bishop", R: "rook", Q: "queen" };
 const TCS = ["1+0", "2+0", "3+0", "3+2", "5+0", "5+3", "10+0"];
 // Callouts to your partner, and what each one means.
 const SAYS = [["Go go go!", "Move now"], ["Sit!", "Stall, don't move"], ["I have mate!", "I can win if you help me now"], ["Nice!", "Well played"],
-  ["Hold the pawns!", "Don't give them pawns"], ["86 the queen", "Stop feeding them queens"], ["Trade pieces", "Swap pieces off"], ["Don't trade", "Keep pieces on"]];
+  ["Hold the pawns!", "Don't give them pawns"], ["No queens", "Don't give them a queen"], ["Trade pieces", "Swap pieces off"], ["Don't trade", "Keep pieces on"]];
 const store = (area, k, v) => {
   try {
     if (v === undefined) return area.getItem("bh:" + k);
@@ -32,18 +27,17 @@ const store = (area, k, v) => {
 };
 
 // Personal display choices, kept in this browser.
-const prefs = { dots: true, bell: true, evals: true, tiles: "red", pieces: "counter", ...JSON.parse(store(localStorage, "prefs") || "{}") };
+const prefs = { dots: true, bell: true, evals: true, look: "auto", ...JSON.parse(store(localStorage, "prefs") || "{}") };
 
 function toast(text) {
   $("toast").textContent = text; $("toast").hidden = false;
   clearTimeout(toast.t); toast.t = setTimeout(() => { $("toast").hidden = true; }, 2600);
 }
-// Everyone gets a paper coaster with their initial on it.
-const avatar = (p) => h("div.ava" + (p ? "" : ".none"), { innerHTML: p ? coaster(p.name, p.bot) : "" });
-const showPieces = () => installPieces(prefs.pieces === "standard");
-showPieces();
-const showTiles = () => { document.documentElement.dataset.tiles = prefs.tiles; };
-showTiles();
+// Which colour someone plays: a pawn of that colour on its own maple square.
+const disc = (c) => h("span.disc", { role: "img", "aria-label": c ? "Black" : "White" }, h("span.pc." + (c ? "bP" : "wP")));
+installPieces();
+const showLook = () => { document.documentElement.dataset.theme = prefs.look; };
+showLook();
 const savePrefs = () => store(localStorage, "prefs", JSON.stringify(prefs));
 
 // ---- connection -------------------------------------------------------------
@@ -122,7 +116,7 @@ setInterval(() => { if (!$("home").hidden && !document.hidden) send({ t: "rooms"
 // ---- home -------------------------------------------------------------------
 const review = new ReviewScreen($("review"), {
   onclose: () => { send({ t: "reading", on: false }); $("room").hidden = !S; if (S) render(); },
-  sound: (san) => play(/[+#]/.test(san) ? "check" : san.includes("x") ? "capture" : san.includes("@") ? "drop" : "move"),
+  sound: (san) => play(soundOf(san)),
 });
 const homeUI = { boards: 2, tc: "3+0", public: true };
 function showHome() {
@@ -131,74 +125,74 @@ function showHome() {
   document.title = "Bughouse";
   renderHome();
 }
-// The game in the window plays a few moves over and over. [from or piece, to]
-const DEMO = "R.BQ.RK." + "PPP..PPP" + "..N..N.." + "..BpP..." + "...n...." + "..n..q.." + "ppp..ppp" + "r.b..rk.";
-const DEMO_MOVES = [["c3", "d5"], ["f6", "d6"], ["B", "g5"], ["n", "f4"], ["g5", "f4"], ["d6", "f4"], ["d5", "f4"], ["p", "h3"], ["R", "e1"], ["h3", "g2"], ["g1", "g2"]];
-function playDemo(view, top, bottom) {
-  let pos, k = -1, hands;
-  const show = () => [[top, "pnbrq"], [bottom, "PNBRQ"]].forEach(([bar, keys], c) => {
-    bar.querySelectorAll(".slot").forEach((el, i) => { const n = hands[keys[i]] || 0; el.classList.toggle("has", n > 0); el.lastChild.textContent = n || ""; });
-    bar.querySelector(".clock").classList.toggle("run", (k < 0 ? 0 : k % 2) === (c ? 0 : 1));
+/* The two boards on the front page play a short game that shows the idea: a queen traded on one
+   board is dropped for mate on the other. "board move", with a dropped piece as "P@h3". */
+const DEMO = "0e2e4 1d2d4 0e7e5 1d7d5 0g1f3 1c2c4 0b8c6 1e7e5 0f1c4 1d4e5 0f7f6 1d5c4 0e1g1 1d1d8 0P@h3 1e8d8 0Q@f7".split(" ");
+function playDemo(pair) {
+  let boards, k;
+  const show = () => pair.forEach(({ view, bars }, b) => {
+    const { pos, last, hands, turn } = boards[b], mate = k === DEMO.length && b === 0;
+    view.setPosition(pos.join(""), last);
+    view.setMarks([...(last || []).filter((q) => q !== null).map((q) => [q, "hl"]), ...(mate ? [[pos.indexOf("k"), "chk"]] : [])]);
+    view.fall(mate ? pos.indexOf("k") : null);
+    bars.forEach((bar, c) => {
+      bar.classList.toggle("turn", !mate && turn === c);
+      bar.querySelectorAll(".slot").forEach((el, i) => { const n = hands[c][TYPES[i]] || 0; el.classList.toggle("has", n > 0); el.lastChild.textContent = n > 1 ? n : ""; });
+    });
   });
-  // Its captures belong to the board next door, so they fly out past the window frame.
-  view.sends = (piece, _, rect) => { const f = view.el.closest(".show").getBoundingClientRect(); toss(piece, rect, new DOMRect(f.right - 34, f.top + f.height * .2, 26, 26)); return true; };
+  pair.forEach(({ view }, b) => { view.sends = (piece, _, rect) => deliver(piece, rect, pair[1 - b].bars[+(piece[0] === "b")].querySelectorAll(".slot")[TYPES.indexOf(piece[1])]); });
   const step = () => {
-    if (k >= 0 && ($("home").hidden || document.hidden)) return;
-    if (k < 0 || k >= DEMO_MOVES.length) {
-      pos = [...DEMO]; hands = { p: 2, n: 1, P: 1, B: 1, R: 1 }; k = 0;
-      view.setPosition(pos.join(""), null);
-      view.setMarks([]);
-      return show();
+    if (k !== undefined && ($("home").hidden || document.hidden)) return setTimeout(step, 1000);
+    if (k === undefined || k >= DEMO.length) {
+      boards = [0, 1].map(() => ({ pos: [...START], last: null, hands: [{}, {}], turn: 0 })); k = 0;
+      show();
+      return setTimeout(step, 1600);
     }
-    const [a, b] = DEMO_MOVES[k++], to = INDEX(b), from = a.length > 1 ? INDEX(a) : null;
-    if (from === null) { pos[to] = a; hands[a]--; } else { pos[to] = pos[from]; pos[from] = "."; }
-    view.setPosition(pos.join(""), [from, to]);
-    view.setMarks([[to, "hl"], ...(from === null ? [] : [[from, "hl"]])]);
+    const mv = DEMO[k++], b = +mv[0], bd = boards[b], c = bd.turn, to = INDEX(mv.slice(3)), from = mv[2] === "@" ? null : INDEX(mv.slice(1));
+    if (from === null) { bd.pos[to] = c ? mv[1].toLowerCase() : mv[1]; bd.hands[c][mv[1]]--; }
+    else {
+      const took = bd.pos[to];
+      if (took !== ".") { const hand = boards[1 - b].hands[1 - c], t = took.toUpperCase(); hand[t] = (hand[t] || 0) + 1; }
+      bd.pos[to] = bd.pos[from]; bd.pos[from] = ".";
+      if (mv === "0e1g1") { bd.pos[5] = "R"; bd.pos[7] = "."; }
+    }
+    bd.last = [from, to]; bd.turn = 1 - c;
     show();
+    setTimeout(step, k === DEMO.length ? 4200 : mv.includes("@") || k > 11 ? 1500 : 850);
   };
-  step(); setInterval(step, 1700);
+  step();
 }
 function renderHome() {
   if ($("home").hidden) return;
   const home = $("home");
   if (!home.firstChild) {
-    const demo = new BoardView();
-    demo.orient(false);
-    const bar = (name, color, time) => h("div.bar", null, avatar({ name }),
-      h("div.who", null, h("b", null, name)),
-      h("div.pocket", null, TYPES.map((t) => h("div.slot", null, h("div.pc." + color + t), h("i")))),
-      flaps(h("div.clock." + color), time));
-    const top = bar("Dot", "b", "1:47"), bottom = bar("Earl", "w", "1:52");
-    home.append(
-      h("div.sky", { "aria-hidden": "true" }, h("div.roof", null, h("div.sign", { innerHTML: neon(7) }), h("div.hours", null, "Open all night"))),
-      h("div.trim"),
-      h("div.front", null,
-        h("div.show", { "aria-hidden": "true" }, h("div.inside", { innerHTML: interior() }), h("div.stage", null, top, demo.el, bottom),
-          h("div.sill", null, ["wK", "bP", "wP", "wB", "wR", "wQ"].map((k) => h("div.it." + k)))),
-        h("div.panel", null, h("div", { id: "homeForm" }), h("div.rooms", { id: "homeRooms" }))),
-      h("div.skirt"), h("div.walk"));
-    playDemo(demo, top, bottom);
+    const bar = (c, who) => h("div.bar", null, disc(c), h("div.who", null, h("b", null, who)), h("div.pocket", null, TYPES.map((t) => h("div.slot", null, h("div.pc." + (c ? "b" : "w") + t), h("i")))));
+    // Teammates sit side by side, so the second board is seen from Black's side.
+    const pair = [0, 1].map((b) => { const view = new BoardView(); view.orient(b === 1); return { view, bars: b ? [bar(0, "Opponent"), bar(1, "Partner")] : [bar(0, "You"), bar(1, "Opponent")] }; });
+    home.append(h("div.demo", { "aria-hidden": "true" }, pair.map(({ view, bars }, b) => h("div.stage", null, bars[1 - b], view.el, bars[b]))),
+      h("div.panel", null, h("div", { id: "homeForm" }), h("div.rooms", { id: "homeRooms" })));
+    playDemo(pair);
   }
   const inv = roomInPath();
   fill($("homeForm"), [inv, homeUI, homeError], () => {
     const name = h("input.field", { id: "name", maxLength: 16, placeholder: "Your name", value: $("name")?.value || myName(), autocomplete: "nickname" });
     const go = (m) => {
       const v = name.value.trim();
-      if (!v) { name.focus(); homeError = "We need a name for the order."; renderHome(); $("name").focus(); return; }
+      if (!v) { name.focus(); homeError = "Enter your name first."; renderHome(); $("name").focus(); return; }
       store(localStorage, "name", v); send({ ...m, name: v });
     };
     homeUI.go = go;
     const err = homeError && h("div.err", { role: "alert" }, homeError);
     if (inv) return h("form.stack", { onsubmit: (e) => { e.preventDefault(); go({ t: "join", room: inv }); } },
-      h("h1", null, "Join room ", h("em", null, inv)), h("p", null, "Tell us your name and take a seat."),
+      h("h1", null, "Join room ", h("em", null, inv)), h("p", null, "Enter your name to take a seat."),
       h("div", null, h("label.lab", { htmlFor: "name" }, "Name"), name), err,
-      h("button.btn.go", { type: "submit" }, "Grab a booth"),
+      h("button.btn.go", { type: "submit" }, "Join"),
       h("button.btn", { type: "button", onclick: () => { history.pushState(null, "", "/"); homeError = ""; renderHome(); } }, "Back to all rooms"));
     const joinCode = h("input.field", { id: "joinCode", maxLength: 8, placeholder: "Room code", "aria-label": "Room code", autocapitalize: "characters", autocomplete: "off" });
     return h("div.stack", null,
-      h("h1", null, homeUI.boards === 3 ? "Three grills, one lunch rush" : "Two grills, one lunch rush"),
-      h("p", null, homeUI.boards === 3 ? "Bughouse chess, three against three. Every piece you take goes to a teammate."
-        : "Bughouse chess, two against two. Every piece you take goes to your partner."),
+      h("h1", null, "Play bughouse"),
+      h("p", null, homeUI.boards === 3 ? "Chess for two teams of three, on three boards. When you take a piece, a teammate can drop it on their own board."
+        : "Chess for two pairs, on two boards. When you take a piece, your partner can drop it on their own board."),
       h("div.seg.modes", { role: "group", "aria-label": "Game" }, [2, 3].map((n) => h("button", { type: "button", "aria-pressed": String(n === homeUI.boards), onclick: () => { homeUI.boards = n; renderHome(); } },
         MODES[n][0], h("small", null, MODES[n][1])))),
       h("div", null, h("label.lab", { htmlFor: "name" }, "Name"), name), err,
@@ -207,13 +201,13 @@ function renderHome() {
       h("label.check", null, h("input", { type: "checkbox", checked: homeUI.public, onchange: (e) => { homeUI.public = e.target.checked; } }), "List this room so anyone can join"),
       h("button.btn.go", { onclick: () => go({ t: "create", boards: homeUI.boards, tc: homeUI.tc, public: homeUI.public }) }, "Create room"),
       h("form.row", { onsubmit: (e) => { e.preventDefault(); if (joinCode.value.trim()) go({ t: "join", room: joinCode.value.trim() }); else joinCode.focus(); } },
-        joinCode, h("button.btn", { type: "submit" }, "Grab a booth")));
+        joinCode, h("button.btn", { type: "submit" }, "Join")));
   });
   $("homeRooms").hidden = !!inv;
   fill($("homeRooms"), roomList, () => [h("span.lab", null, "Open rooms"),
     ...(roomList.length ? roomList.map((r) => h("button.room-row", { onclick: () => homeUI.go({ t: "join", room: r.code }) },
       h("b", null, r.players.join(", ")), h("span", null, `${r.players.length} ${r.players.length === 1 ? "player" : "players"}`), h("span", null, MODES[r.boards][0]), h("span", null, r.tc)))
-      : [h("div.quiet", null, "All quiet. Create a room and share the link.")])]);
+      : [h("div.quiet", null, "None right now. Create one and share the link.")])]);
 }
 
 // ---- room skeleton ----------------------------------------------------------
@@ -221,24 +215,23 @@ const ui = { table: null, tab: "Chat", team: true, moves: 0, dismissed: null, re
 const cols = [0, 1, 2].map((i) => {
   const view = new BoardView();
   const bars = [h("div"), h("div")];
-  const milk = tube(), overlay = h("div"), steal = h("div.steal", { hidden: true, role: "status" }, "Take a piece"), flow = h("div.flow");
+  const meter = gauge(), overlay = h("div"), steal = h("div.steal", { hidden: true, role: "status" }, "Take a piece"), flow = h("div.flow");
   view.el.append(overlay, steal);
-  return { view, bars, milk, overlay, steal, flow, el: h("div.col." + (i ? "two" : "one"), null, bars[0], h("div.with", null, milk, view.el), bars[1], flow) };
+  return { view, bars, meter, overlay, steal, flow, el: h("div.col." + (i ? "two" : "one"), null, bars[0], h("div.with", null, meter, view.el), bars[1], flow) };
 });
-// A taken piece is thrown to the reserve of whoever gets it. The boards say what was taken as
-// they are redrawn; the throws start once every bar is up to date (serve).
+// A taken piece is carried to the reserve of whoever gets it. The boards say what was taken as
+// they are redrawn; the carrying starts once every bar is up to date (serve).
 let taken = [], grown = [];
 cols.forEach((col, i) => {
   col.view.sends = (piece, promoted, rect) => {
     const g = viewTable()?.game, b = layout[i]?.b;
-    if (!g || b === undefined) return true;
+    if (!g || b === undefined) return;
     const c = piece[0] === "b" ? 1 : 0, to = targetOf(g, b * 2 + 1 - c), j = to === null ? -1 : layout.findIndex((l) => l?.b === to);
     taken.push({ piece, type: promoted ? "P" : piece[1], rect, c, j });
-    return j < 0 || cols[j].el.getBoundingClientRect().left >= col.el.getBoundingClientRect().left;
   };
 });
 const signals = h("div.signals", null,
-  h("div.need", null, h("span", null, "Need a"), TYPES.map((t) => h("button", { title: `Need a ${WORD[t]}!`, "aria-label": "Ask your partner for a " + WORD[t], onclick: () => say(`Need a ${WORD[t]}!`) }, h("div.pc.w" + t)))),
+  h("div.need", null, h("span", null, "Need a"), TYPES.map((t) => h("button", { title: `Need a ${WORD[t]}!`, "aria-label": "Ask your partner for a " + WORD[t], onclick: () => say(`Need a ${WORD[t]}!`) }, h("div.pc.w" + t), h("div.pc.b" + t)))),
   h("div.says", null, SAYS.map(([s, title]) => h("button", { title, onclick: () => say(s) }, s))));
 const say = (text) => send({ t: "chat", team: true, text });
 
@@ -313,10 +306,10 @@ function renderEvals() {
   live.poke();
   let sum = 0, all = !!g;
   cols.forEach((col, i) => {
-    col.el.classList.toggle("evals", !!g); col.milk.hidden = !g;
+    col.el.classList.toggle("evals", !!g); col.meter.hidden = !g;
     if (!g || !layout[i]) return;
     const { b, bottom } = layout[i], got = live.read(b);
-    pour(col.milk, got && forWhite(got.state, got.pts), got?.line, bottom === 1);
+    setGauge(col.meter, got && forWhite(got.state, got.pts), got?.line, bottom === 1);
     if (got) sum += engine.forTeam0(b, got.state, got.pts); else all = false;
   });
   odds.hidden = !g;
@@ -409,7 +402,7 @@ const act = {
     bd.pos = pos.join(""); bd.stolen = null; bd.turn = 1 - c; bd.check = null; bd.stuck = false; g.legal = [];
     bd.clocks[c] = mineLeft; bd.clocks[1 - c] += Math.max(0, elapsed() - g.startsIn);
     bd.shown = true;
-    play(mv[1] === "@" ? "drop" : took ? "capture" : "move");
+    play(mv[1] === "@" ? "drop" : castle ? "castle" : took ? "capture" : "move");
   },
   // Middle of three boards: what we captured and still have to hand over.
   holding(x) { return x && x.g.boards.length > 2 && !x.g.rules.loop && x.b === 1 ? x.g.held[TEAM[x.b * 2 + x.c]] : []; },
@@ -539,7 +532,7 @@ function react(prev) {
     act.reset(); act.lowAt = null; ui.resignArm = 0;
     clearTimeout(react.t);
     if (t.state === "live") {
-      play("start"); call("Kitchen's open!", "happy");
+      play("start");
       // White's first premove fires the moment the clocks start.
       react.t = setTimeout(() => { act.tryPremove(); if (S) render(); }, g.startsIn + 20);
     }
@@ -550,62 +543,41 @@ function react(prev) {
     const now = g.boards[b], was = og.boards[b];
     if (now.moves.length > was.moves.length && !(b === near && was.shown)) {
       const san = now.moves.at(-1);
-      play(b !== near && seat >= 0 ? "far" : /[+#]/.test(san) ? "check" : san.includes("x") ? "capture" : san.includes("@") ? "drop" : "move");
+      play(b !== near && seat >= 0 ? "far" : soundOf(san));
     }
   }
   if (seat >= 0) {
-    const c = seat & 1, now = g.boards[near].pockets[c], was = og.boards[near].pockets[c];
-    incoming = TYPES.flatMap((k) => Array(Math.max(0, now[k] - was[k])).fill(k));
-    if (incoming.length) call(`Order up! ${listing(incoming).replace(/^a/, "A")}`, "happy");
     // Drop a selection the opponent has just captured out from under us.
     const x = act.ctx();
     if (x && act.sel?.from !== undefined && !act.own(x, x.bd.pos[act.sel.from])) { act.cancelDrag(); act.sel = null; }
     if (act.promo && !x?.turn) act.closePromo();
     // The choice of pieces changes as the other board moves on.
     if (act.steal && !(x?.turn && act.options(x, act.steal, act.steal.to).length)) { act.steal = null; if (x?.turn) toast("Nothing left to take"); }
-    if (newCheck(g, og, near, c)) call("Fire on your grill!", "sweat", 6000);
-    else sentOut(t, g, og, near, seat);
     const lost = og.boards[near].stolen === null && g.boards[near].stolen !== null;
     if (lost) toast(`An opponent promoted and took your ${WORD[og.boards[near].pos[g.boards[near].stolen].toUpperCase()] || "piece"}. You get their pawn.`);
   }
   if (g.result && !og.result) {
     act.reset();
-    const won = seat >= 0 && g.result.winner === TEAM[seat];
-    call(g.result.winner === null || seat < 0 ? "Check, please!" : won ? "Compliments to the chef!" : "Grab an apron.", won ? "happy" : "", 0);
-    play(g.result.winner === null ? "tick" : seat < 0 || g.result.winner === TEAM[seat] ? "won" : "lost");
-    play("print");
+    play(g.result.winner === null ? "drawn" : seat < 0 || g.result.winner === TEAM[seat] ? "won" : "lost");
   }
   act.tryPremove();
 }
 
-const newCheck = (g, og, b, c) => g.boards[b].check !== null && og.boards[b].check === null && g.boards[b].turn === c;
-const listing = (ks) => ks.map((k) => "a " + WORD[k]).join(" and ");
-// Your capture reaching a teammate, as the cook sees it.
-function sentOut(t, g, og, near, seat) {
-  if (!g.boards[near].moves.at(-1)?.includes("x") || (g.boards[near].moves.length - 1 & 1) !== (seat & 1)) return;
-  for (const b of g.boards.keys()) {
-    const mate = seatOn(TEAM[seat], b), c = mate & 1;
-    if (b === near) continue;
-    const got = TYPES.filter((k) => g.boards[b].pockets[c][k] > og.boards[b].pockets[c][k]);
-    if (got.length) return call(`${listing(got).replace(/^a/, "A")} for ${P(t.seats[mate])?.name || "your partner"}`);
-  }
-}
-// Pieces that have just reached your reserve, shown by the pass once the page is drawn.
-let incoming = [];
+// Pieces that have just reached a reserve, shown moving once the page is drawn.
 function serve() {
-  const throws = taken, more = grown;
-  taken = []; grown = []; incoming = [];
-  for (const { piece, type, rect, c, j } of throws) {
+  const taking = taken, more = grown;
+  taken = []; grown = [];
+  for (const { piece, type, rect, c, j } of taking) {
     // The middle of three boards has yet to choose: it waits by the teammates' boards.
-    if (j < 0) { if (!cols[1].flow.hidden) toss(piece, rect, cols[1].flow.getBoundingClientRect()); continue; }
-    const pos = layout[j].bottom === c ? 1 : 0, bar = cols[j].bars[pos], slot = bar.querySelectorAll(".slot")[TYPES.indexOf(type)];
+    if (j < 0) { if (!cols[1].flow.hidden) carry(piece, rect, cols[1].flow.getBoundingClientRect()); continue; }
+    const bar = cols[j].bars[layout[j].bottom === c ? 1 : 0], slot = bar.querySelectorAll(".slot")[TYPES.indexOf(type)];
     if (!slot) continue;
     slot.flying = (slot.flying || 0) + 1;
-    deliver(piece[0] + type, rect, bar, slot, undefined, bar.classList.contains("own") ? ding : null).finally(() => { slot.flying--; });
+    deliver(piece[0] + type, rect, slot, bar.classList.contains("own") && arrived).finally(() => { slot.flying--; });
   }
-  for (const { slot, bar, piece, mine } of more) if (!slot.flying) mine ? deliver(piece, null, bar, slot, 0, ding) : swing(slot);
+  for (const { slot, piece, mine } of more) if (!slot.flying) deliver(piece, null, slot, mine && arrived);
 }
-const ding = () => { if (prefs.bell) play("bell"); };
+const arrived = () => { if (prefs.bell) play("arrive"); };
 
 let bubbleTimer;
 function bubble(text, from) {
@@ -627,12 +599,6 @@ function fitWide() {
   // On a short window stacked boards would run off the bottom, so settle for smaller ones beside.
   $("room").classList.toggle("wide", innerWidth > 1000 && beside > (stacked < 208 ? 235 : Math.max(310, stacked + 20)));
 }
-// The kitchen window sits above the chat, or on narrow screens under your partner's board.
-function placeKitchen(on) {
-  kitchen.hidden = !on;
-  const home = innerWidth <= 1000 && !trio() ? cols[1].el : side;
-  if (kitchen.parentNode !== home) home.insertBefore(kitchen, home === side ? feed : null);
-}
 addEventListener("resize", fitWide);
 fitWide();
 const layout = [null, null, null];     // per column: {b, bottom} for the clock loop
@@ -640,7 +606,7 @@ function render() {
   if (!S || $("room").hidden) return;
   const t = viewTable(), seat = mySeat(t), playing = seat >= 0, g = t.game, lobby = t.state === "lobby";
   $("room").classList.toggle("playing", playing); $("room").classList.toggle("trio", trio());
-  $("room").classList.toggle("setup", trio() && lobby);
+  $("room").classList.toggle("setup", trio() && lobby); $("room").classList.toggle("lobbying", lobby); $("room").style.setProperty("--n", S.boards);
   // Two small boards leave no room under them for the quick messages.
   if (trio() && signals.parentNode !== side) side.insertBefore(signals, feed);
   else if (!trio() && signals.parentNode !== cols[1].el) cols[1].el.append(signals);
@@ -668,12 +634,12 @@ function render() {
     col.steal.hidden = !takes.length;
     col.view.setMarks(marks);
     col.view.el.classList.toggle("live", !!x); col.view.el.classList.toggle("mine", !!x);
-    for (const pos of [0, 1]) renderBar(col.bars[pos], t, b, pos ? bottom : 1 - bottom, i === 0 && playing && pos === 1, i === 0);
+    for (const pos of [0, 1]) renderBar(col.bars[pos], t, b, pos ? bottom : 1 - bottom, i === 0 && playing && pos === 1);
     renderFlow(col.flow, t, seat, b);
     col.view.fall(g?.result?.reason === "checkmate" && g.result.board === b ? bd.pos.indexOf(bd.turn ? "k" : "K") : null);
   });
+  signals.classList.toggle("black", playing && !!(seat & 1));
   signals.hidden = !playing || t.state !== "live";
-  placeKitchen(!lobby);
   renderEvals();
   renderOverlay(t, seat);
   renderCard(t, seat);
@@ -686,16 +652,16 @@ function render() {
   document.title = x?.turn ? "Your move · Bughouse" : `Room ${S.code} · Bughouse`;
 }
 
-function renderBar(el, t, b, c, mine, hatch) {
+function renderBar(el, t, b, c, mine) {
   const seat = b * 2 + c, id = t.seats[seat], p = id && P(id), g = t.game;
   if (t.state === "lobby") {
     el.className = "bar";
-    const label = `Team ${TEAM[seat] + 1}`;
-    fill(el, ["lobby", seat, id, p], () => p
+    const label = `Team ${TEAM[seat] + 1}`, me = t.seats.indexOf(S.you), own = me >= 0 && TEAM[me] === TEAM[seat] ? ".own" : "";
+    fill(el, ["lobby", seat, id, p, own], () => p
       ? h("button.seat", { title: id === S.you ? "Your seat" : `Swap seats with ${p.name}`, onclick: () => send({ t: "seat", seat }) },
-        avatar(p, id), h("div.who", null, h("b", null, p.name + (id === S.you ? " (you)" : "")), h("small", null, c ? "Black" : "White")),
-        h("span.tag.t" + TEAM[seat], null, label))
-      : h("button.seat.open", { onclick: () => send({ t: "seat", seat }) }, h("div.who", null, "Open seat, " + (c ? "Black" : "White")), h("span.tag.t" + TEAM[seat], null, label)));
+        disc(c), h("div.who", null, h("b", null, p.name + (id === S.you ? " (you)" : ""))),
+        h("span.tag" + own, null, label))
+      : h("button.seat.open", { onclick: () => send({ t: "seat", seat }) }, disc(c), h("div.who", null, "Open seat"), h("span.tag" + own, null, label)));
     return;
   }
   el.className = "bar" + (mine ? " own" : "") + (trio() && g && mySeat(t) >> 1 !== b ? " small" : "");
@@ -703,20 +669,21 @@ function renderBar(el, t, b, c, mine, hatch) {
   const away = p && !p.on, stuck = bd?.stuck && bd.turn === c && t.state === "live";
   const note = away ? "Reconnecting…" : stuck ? (bd.check !== null ? "Waiting for a piece to block" : "No moves, waiting for a piece")
     : king && t.streak > 1 ? `${t.streak} in a row` : p ? `${p.wins} won, ${p.losses} lost` : "";
-  fill(el, ["bar", seat, id, p?.name, king, note, mine, !!g], () => [
-    avatar(p, id),
-    h("div.who", null, h("b", null, king && h("span.crown", { title: "On the hill" }), p ? p.name : g ? "Left the room" : "Open seat"),
+  const me = mySeat(t), partner = !trio() && me >= 0 && !mine && TEAM[me] === TEAM[seat];
+  fill(el, ["bar", seat, id, p?.name, king, note, mine, partner, !!g], () => [
+    disc(c),
+    h("div.who", null, h("b", null, king && h("span.crown", { title: "On the hill" }), p ? p.name : g ? "Left the room" : "Open seat", partner && h("span.role", null, "Partner")),
       h(away || stuck ? "small.warn" : "small", { title: note }, note)),
     g && h("div.pocket", null, TYPES.map((k) => mine
       ? h("button.slot.mine", { "aria-label": `Drop a ${WORD[k]}`, onpointerdown: (e) => act.pocketDown(e, k) }, h("div.pc." + color + k), h("i"))
       : h("div.slot", null, h("div.pc." + color + k), h("i")))),
-    g && h("div.clock." + color), g && hatch && !el.classList.contains("small") && passWindow()]);
+    g && h("div.clock")]);
   if (!bd) return;
   el.querySelectorAll(".slot").forEach((s, i) => {
     const n = bd.pockets[c][TYPES[i]], had = +(s.dataset.n ?? n);
     s.classList.toggle("has", n > 0);
     s.classList.toggle("on", mine && act.sel?.drop === TYPES[i]);
-    s.lastChild.textContent = n || "";
+    s.lastChild.textContent = n > 1 ? n : "";
     if (n > had) grown.push({ slot: s, bar: el, piece: color + TYPES[i], mine });
     s.dataset.n = n;
   });
@@ -747,26 +714,12 @@ function renderFlow(el, t, seat, b) {
   fill(el, ["flow", text], () => h("span", { title: text }, text));
 }
 
-// The bill: what a team got through, added up from the move lists.
-function bill(t, team) {
-  let sent = 0, dropped = 0, checks = 0;
-  t.game.boards.forEach((bd, b) => bd.moves.forEach((san, k) => {
-    if (TEAM[b * 2 + (k & 1)] !== team) return;
-    if (san.includes("x")) sent++;
-    if (san[1] === "@") dropped++;
-    if (/[+#]/.test(san)) checks++;
-  }));
-  const row = (n, what) => h("li", null, h("span", null, `${n} ${what}`), h("b", null, `$${n}.00`));
-  return h("ul.bill", null, row(sent, sent === 1 ? "piece captured" : "pieces captured"), row(dropped, dropped === 1 ? "piece dropped" : "pieces dropped"), row(checks, checks === 1 ? "check given" : "checks given"),
-    h("li.sum", null, h("span", null, "Total"), h("b", null, `$${sent + dropped + checks}.00`)));
-}
-
 const gameId = (t) => t.id + "-" + t.number;
 const REASON = { checkmate: "by checkmate", timeout: "on time", resignation: "by resignation", abandonment: "because a player left", repetition: "by repetition", agreement: "by agreement" };
 function renderOverlay(t, seat) {
   const box = cols[0].overlay, g = t.game, key = t.id + "/" + t.number;
   const between = t.state === "break" || t.state === "short";
-  if (t.state === "live" && g.startsIn - elapsed() > 0) return fill(box, "count", () => h("div.big", null, h("span", null, "Order up!"), h("b", { id: "big" })));
+  if (t.state === "live" && g.startsIn - elapsed() > 0) return fill(box, "count", () => h("div.big", null, h("span", null, "Starting in"), h("b", { id: "big" })));
   if (!between || ui.dismissed === key) return fill(box, null, () => []);
   fill(box, [key, t.state, t.next, t.reading, t.ready, S.games.length, S.host, seat, S.tables.length, S.players], () => {
     const r = g?.result, won = r && seat >= 0 && r.winner === TEAM[seat];
@@ -779,13 +732,12 @@ function renderOverlay(t, seat) {
         : spot >= 0 && next ? (spot < S.boards ? "You play the game after this one" : `You're number ${spot + 1} in line`) : null;
     const ready = t.ready.includes(S.you), people = (next?.flat() || []).filter((p) => P(p) && !P(p).bot).length;
     const missing = S.boards * 2 - Object.keys(S.players).filter(canPlay).length;
-    const again = box.printed === key;      // it prints once per game, not on every update
+    const again = box.printed === key;      // it appears once per game, not on every update
     box.printed = key;
     return h("div.result" + (again ? ".again" : ""), { onpointerdown: (e) => e.stopPropagation() },
-      h("div.top" + (won ? ".won" : ""), null, r && h("p", null, "Check, please"), h("h2", null, title), r && h("p", null, REASON[r.reason] + (r.board !== null && r.board !== undefined && seat >= 0 ? (r.board === seat >> 1 ? " on your board" : trio() ? ` on ${partnerName(t, seat, r.board)}'s board` : " on your partner's board") : ""))),
-      h("button.x", { "aria-label": "Close", onclick: () => { ui.dismissed = key; render(); } }, "×"),
-      h("div.roll", null, h("div.in", null,
-        r && [bill(t, seat >= 0 ? TEAM[seat] : r.winner ?? 0), h("div.stamp", null, r.winner === null ? "Split the check" : seat < 0 || won ? "Paid in full" : "Dish duty")],
+      h("div.top" + (won ? ".won" : ""), null, h("h2", null, title), r && h("p", null, REASON[r.reason] + (r.board !== null && r.board !== undefined && seat >= 0 ? (r.board === seat >> 1 ? " on your board" : trio() ? ` on ${partnerName(t, seat, r.board)}'s board` : " on your partner's board") : ""))),
+      h("button.x", { "aria-label": "Close", onclick: () => { ui.dismissed = key; render(); } }, icon("close")),
+      h("div.in", null,
         next ? [h("div.versus", null, h("div", null, names(next[0])), h("i", null, "vs"), h("div", null, names(next[1]))),
           h("div.count", { "data-count": "Next game in " })]
           : h("div", null, missing > 0 ? `Waiting for ${missing} more ${missing === 1 ? "player" : "players"}` : "Waiting for another table to finish"),
@@ -793,16 +745,17 @@ function renderOverlay(t, seat) {
         h("div.row.after", null, r && S.games.some((o) => o.id === gameId(t)) && h("button.btn.small.look", { onclick: () => send({ t: "review", id: gameId(t) }) }, "Review the game"),
           inNext && h("button.btn.small.skip", { "aria-pressed": String(ready), title: people > 1 ? "The game starts once everyone playing is ready" : "", onclick: () => send({ t: "ready", on: !ready }) }, ready ? `Ready (${t.ready.length} of ${people})` : "Next game")),
         inNext && !ready && t.ready.length > 0 && h("div", null, `${names(t.ready)} ${t.ready.length > 1 ? "are" : "is"} ready to play`),
-        isHost() && h("div.row", null, t.reading.length > 0 && h("button.btn.small", { onclick: () => send({ t: "startnow" }) }, "Don't wait"), !next && missing > 0 && h("button.btn.small", { onclick: () => send({ t: "bot" }) }, "Hire a bot"),
-          !S.tables.some((o) => o.state === "live") && h("button.btn.small", { onclick: () => send({ t: "lobby" }) }, "Change teams")))));
+        isHost() && h("div.row", null, t.reading.length > 0 && h("button.btn.small", { onclick: () => send({ t: "startnow" }) }, "Don't wait"), !next && missing > 0 && h("button.btn.small", { onclick: () => send({ t: "bot" }) }, "Add a bot"),
+          !S.tables.some((o) => o.state === "live") && h("button.btn.small", { onclick: () => send({ t: "lobby" }) }, "Change teams"))));
   });
 }
 
 function renderCard(t, seat) {
   if (t.state === "lobby") {
+    card.hidden = false;
     const open = t.seats.filter((s) => !s).length, ready = t.seats.every((s) => s && canPlay(s));
     return fill(card, ["lobby", S.tc, S.rules, S.host, open, ready, S.queue, S.players, t.seats], () => h("div.stack.lobby", null,
-      h("div.stack", null, h("h2", null, "Set the table", h("small", null, MODES[S.boards][1])),
+      h("div.stack", null, h("h2", null, "New game", h("small", null, MODES[S.boards][1])),
       h("div", null, h("span.lab", null, "Invite people with this link"),
         h("div.row", null, h("input.field", { readOnly: true, value: location.origin + "/r/" + S.code, "aria-label": "Invite link", onfocus: (e) => e.target.select() }),
           h("button.btn.small", { style: "flex:none", onclick: copyLink }, "Copy"))),
@@ -810,7 +763,7 @@ function renderCard(t, seat) {
         h("div.seg", null, TCS.map((tc) => h("button", { disabled: !isHost(), "aria-pressed": String(tc === S.tc), onclick: () => send({ t: "tc", tc }) }, tc))))),
       h("div.rules", null, ruleSwitches()),
       h("div.stack", null, isHost() ? [h("div.row", null,
-        h("button.btn", { onclick: () => send({ t: "bot" }) }, "Hire a bot"),
+        h("button.btn", { onclick: () => send({ t: "bot" }) }, "Add a bot"),
         h("button.btn", { onclick: () => send({ t: "shuffle" }) }, "Shuffle teams")),
       h("button.btn.go", { disabled: !ready, onclick: () => send({ t: "start" }) }, open ? `Waiting for ${open} more` : "Start game")]
         : h("div.quiet", null, open ? `Waiting for ${open} more ${open === 1 ? "player" : "players"}.` : `Waiting for ${P(S.host)?.name} to start.`),
@@ -822,17 +775,18 @@ function renderCard(t, seat) {
   fill(card, [t.id, t.game?.rules, t.champs, t.streak, t.state, S.queue, S.players, S.host, open, S.tables.map((o) => [o.id, o.next, o.state])], () => [
     S.tables.length > 1 && h("div.tabs", null, S.tables.map((o) => h("button", { "aria-pressed": String(o.id === t.id), disabled: seat >= 0 && t.state === "live",
       onclick: () => { ui.table = o.id; render(); } }, `Table ${S.tables.indexOf(o) + 1}`))),
-    h("h2", null, "King of the hill", open && h("small", { "data-count": "Next game in " })),
+    open && h("div.count", { "data-count": "Next game in " }),
     t.champs.length ? h("div.king", null, h("span.crown"), h("div", null, h("b", null, names(t.champs)),
-      h("small", null, t.streak > 1 ? `${t.streak} wins in a row` : t.streak ? "1 win" : "Holding the table")))
-      : h("div.quiet", null, "Winners of this game stay on."),
+      h("small", null, t.streak > 1 ? `won ${t.streak} in a row and stay on` : t.streak ? "won and stay on" : "hold the board")))
+      : S.queue.length > 0 && h("div.quiet", null, "Winners stay on. Next to play:"),
     S.queue.length > 0 && queueList(),
     t.game && houseRules(t.game.rules).length > 0 && h("div.house", null, h("b", null, "House rules: "), houseRules(t.game.rules).join(", ")),
     isHost() && total > size + S.boards && short > 0 && S.tables.length === 1 && h("div.stack", null,
       h("div.quiet", { style: "margin-top:10px" }, `With ${total} people, someone has to wait two games. ${short === 1 ? "One bot opens" : `${short} bots open`} a second table.`),
-      h("button.btn.small", { onclick: () => send({ t: "bot" }) }, "Hire a bot")),
+      h("button.btn.small", { onclick: () => send({ t: "bot" }) }, "Add a bot")),
     (total > size || me.sitOut) && h("button.btn.small", { style: "margin-top:12px", onclick: () => send({ t: "sitout", on: !me.sitOut }) },
       me.sitOut ? "Rejoin the line" : isSeated() ? "Sit out after this game" : "Sit out")]);
+  card.hidden = !card.childNodes.length;
 }
 function queueList() {
   const l = line(), upNow = S.tables.flatMap((o) => o.next?.flat() || []);
@@ -878,7 +832,7 @@ function renderFeed(t, seat) {
     : h("div.quiet", null, "Finished games show up here, ready to review."));
   else fill(feedBody, ["players", S.players, S.host, S.tables.map((o) => [o.state, o.seats])], () => Object.entries(S.players)
     .sort(([, a], [, b]) => b.wins - a.wins || a.losses - b.losses)
-    .map(([id, p]) => h("div.person", null, avatar(p, id),
+    .map(([id, p]) => h("div.person", null, 
       h("div.who", null, h("b", null, p.name + (id === S.you ? " (you)" : "")),
         h("small", null, [id === S.host && "Host", p.bot && "Bot", !p.on && "Away", p.sitOut && "Sitting out",
           S.tables.some((o) => o.state === "live" && o.seats.includes(id)) ? "Playing" : null].filter(Boolean).join(", ") || "Waiting")),
@@ -896,27 +850,15 @@ function renderFoot(t, seat) {
   const votes = t.game.drawVotes, mine = votes.includes(seat), armed = Date.now() < ui.resignArm;
   fill(foot, [votes, mine, armed], () => [
     h("button.btn.small", { onclick: () => send({ t: "draw", on: !mine }) }, mine ? `Take back draw (${votes.length}/${S.boards * 2})` : votes.length ? `Accept draw (${votes.length}/${S.boards * 2})` : "Offer draw"),
-    h("button.btn.small", { onclick: () => {
+    h("button.btn.small" + (armed ? ".armed" : ""), { onclick: () => {
       if (Date.now() < ui.resignArm) { ui.resignArm = 0; send({ t: "resign" }); }
       else { ui.resignArm = Date.now() + 3000; setTimeout(() => S && render(), 3050); }
       render();
-    } }, armed ? "Resign for your team?" : "Resign")]);
+    } }, armed ? "Confirm resign" : "Resign")]);
 }
 
-// Clocks are split-flap: each figure is its own card, and only the ones that change turn over.
-function flaps(el, text) {
-  if (el.shown === text) return el;
-  const slow = !text.includes(".") && el.shown?.length === text.length && !still();
-  if (el.childElementCount !== text.length) el.replaceChildren(...[...text].map((ch) => h(ch === ":" || ch === "." ? "u" : "b", null, ch)));
-  else [...text].forEach((ch, k) => {
-    const card = el.children[k];
-    if (card.textContent === ch) return;
-    card.textContent = ch;
-    if (slow) card.animate([{ transform: "perspective(90px) rotateX(70deg)", filter: "brightness(.55)" }, { transform: "none", filter: "none" }], { duration: 130, easing: "ease-out" });
-  });
-  el.shown = text;
-  return el;
-}
+// Only the figures that change are touched: this runs twelve times a second.
+function showClock(el, text) { if (el.shown !== text) el.textContent = el.shown = text; }
 // The review says how long the next game will wait.
 setInterval(() => {
   const el = review.open && S && document.querySelector("[data-hold]"), t = el && S.tables.find((o) => o.reading.includes(S.you));
@@ -931,10 +873,9 @@ function tickClocks() {
       const c = pos ? layout[i].bottom : 1 - layout[i].bottom, el = col.bars[pos].querySelector(".clock");
       if (!el) continue;
       const [ms, run] = clockOf(g, layout[i].b, c);
-      flaps(el, clockText(ms));
+      showClock(el, clockText(ms));
       el.classList.toggle("run", run); el.classList.toggle("low", ms < 10000);
-      if (ms < 10000) el.style.setProperty("--heat", (1 - ms / 10000).toFixed(2));
-      if (i === 0 && pos === 1 && run && ms < 15000 && act.ctx() && act.lowAt !== t.number) { act.lowAt = t.number; play("low"); call("Clock's burning!", "sweat", 8000); }
+      if (i === 0 && pos === 1 && run && ms < 15000 && act.ctx() && act.lowAt !== t.number) { act.lowAt = t.number; play("low"); }
     }
   });
   const big = $("big");
@@ -960,40 +901,20 @@ function renderSettings() {
   if (!dialog.open) return;
   const host = S && isHost(), live = S?.tables.some((t) => t.state === "live");
   fill(dialog, [S?.rules, host, live, prefs, !!S, isMuted()], () => [
-    h("div.set-head", null, h("h2", { id: "setTitle" }, "Settings"), h("button", { "aria-label": "Close settings", onclick: () => dialog.close() }, "×")),
+    h("div.set-head", null, h("h2", { id: "setTitle" }, "Settings"), h("button", { "aria-label": "Close settings", onclick: () => dialog.close() }, icon("close"))),
     h("div.set-body", null,
       S && [h("h3", null, "Rules", (live || !host) && h("small", null, host ? "From the next game" : "Set by the host")), ruleSwitches()],
       h("h3", null, "Display"),
-      h("div.toggle", null, h("span", null, "Board"), h("div.seg.tiles", { role: "group", "aria-label": "Board" }, [["red", "Red and white"], ["black", "Black and white"]].map(([k, name]) =>
-        h("button", { type: "button", "aria-pressed": String(prefs.tiles === k), onclick: () => { prefs.tiles = k; savePrefs(); showTiles(); renderSettings(); } }, name)))),
-      h("div.toggle", null, h("span", null, "Pieces"), h("div.seg.tiles", { role: "group", "aria-label": "Pieces" }, [["counter", "Off the counter"], ["standard", "Standard"]].map(([k, name]) =>
-        h("button", { type: "button", "aria-pressed": String(prefs.pieces === k), onclick: () => { prefs.pieces = k; savePrefs(); showPieces(); renderSettings(); } }, name)))),
+      h("div.toggle", null, h("span", null, "Appearance"), h("div.seg.look", { role: "group", "aria-label": "Appearance" }, [["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]].map(([k, name]) =>
+        h("button", { type: "button", "aria-pressed": String(prefs.look === k), onclick: () => { prefs.look = k; savePrefs(); showLook(); renderSettings(); } }, name)))),
       toggle("Show legal moves", "Dots show where a selected piece can go.", prefs.dots, (on) => { prefs.dots = on; savePrefs(); if (S) render(); renderSettings(); }),
       toggle("Live evals", engine.usable() ? "Shows who's winning while you watch a game. Never while you play." : "This browser can't run Stockfish.", prefs.evals && engine.usable(), (on) => { prefs.evals = on; savePrefs(); if (S) render(); renderSettings(); }, !engine.usable()),
       toggle("Sound", "Moves, captures, checks and messages.", !isMuted(), () => { $("mute").click(); renderSettings(); }),
-      toggle("Order bell", "Dings when a piece comes through the pass.", prefs.bell, (on) => { prefs.bell = on; savePrefs(); if (on) play("bell"); renderSettings(); }, isMuted()),
-      h("button.btn.small", { onclick: () => { dialog.close(); openJukebox(); } }, "Open the jukebox"),
+      toggle("Piece arrivals", "A tap when your partner sends you a piece.", prefs.bell, (on) => { prefs.bell = on; savePrefs(); if (on) play("arrive"); renderSettings(); }, isMuted()),
       h("p.credit", null, "Evals and reviews by Fairy-Stockfish 1.1.12, free software (GPL-3.0). ", engine.CREDIT.map(([t, url], i) => [i ? " · " : "", h("a", { href: url, target: "_blank", rel: "noopener" }, t)])))]);
 }
 $("settings").onclick = openSettings;
 
-// ---- jukebox ----------------------------------------------------------------
-const box = $("jukebox");
-let loud = +(store(localStorage, "volume") || 60);
-music.setVolume(loud / 100);
-function openJukebox() { renderJukebox(); if (!box.open) box.showModal(); }
-function renderJukebox() {
-  const on = music.playing();
-  $("juke").classList.toggle("on", !!on);
-  fill(box, [on?.name, loud, isMuted()], () => [
-    h("div.jk-art" + (on ? ".on" : ""), { innerHTML: jukebox() }),
-    h("div.jk-side", null, h("div.set-head", null, h("h2", { id: "jukeTitle" }, "Jukebox"), h("button", { "aria-label": "Close jukebox", onclick: () => box.close() }, "×")),
-      h("div.jk-keys", null, music.SONGS.map((s, i) => h("button", { "aria-pressed": String(s === on), onclick: () => { if (isMuted()) $("mute").click(); s === on ? music.stop() : music.start(audio(), s); renderJukebox(); } },
-        h("i", null, "ABC"[i] + "1"), h("span", null, s.name, h("small", null, s === on ? "Playing. Press to stop" : s.note))))),
-      h("label.jk-vol", null, "Volume", h("input", { type: "range", min: 5, max: 100, value: loud, oninput: (e) => { loud = +e.target.value; music.setVolume(loud / 100); store(localStorage, "volume", String(loud)); } })))]);
-}
-$("juke").onclick = openJukebox;
-box.addEventListener("click", (e) => { if (e.target === box) box.close(); });
 dialog.addEventListener("click", (e) => { if (e.target === dialog) dialog.close(); });
 
 // ---- header -----------------------------------------------------------------
@@ -1004,7 +925,7 @@ async function copyLink() {
 }
 $("code").onclick = copyLink;
 const showMute = () => { $("mute").textContent = isMuted() ? "Sound off" : "Sound on"; $("mute").setAttribute("aria-pressed", String(isMuted())); };
-$("mute").onclick = () => { setMuted(!isMuted()); showMute(); if (isMuted()) { music.stop(); renderJukebox(); } if (!isMuted()) play("move"); };
+$("mute").onclick = () => { setMuted(!isMuted()); showMute(); if (!isMuted()) play("move"); };
 showMute();
 $("leave").onclick = () => {
   if (S.tables.some((t) => t.state === "live" && t.seats.includes(S.you)) && !confirm("Leaving now loses this game for your team. Leave anyway?")) return;

@@ -1,9 +1,8 @@
 // The game review: every board side by side, stepping through one shared list of moves.
-import { h, fill } from "/dom.js";
+import { h, fill, icon } from "/dom.js";
 import { BoardView, INDEX } from "/board.js";
-import { Review, GRADES, letter } from "/grade.js";
-import { tube, pour, forWhite } from "/live.js";
-import { coaster } from "/art.js";
+import { Review, GRADES } from "/grade.js";
+import { gauge, setGauge, forWhite } from "/live.js";
 import * as engine from "/engine.js";
 
 const TYPES = ["P", "N", "B", "R", "Q"];
@@ -11,7 +10,7 @@ const REASON = { checkmate: "by checkmate", timeout: "on time", resignation: "by
 const reviews = new Map();              // game id -> Review, kept while the page is open
 const clock = (t) => t < 20 ? `0:${t.toFixed(1).padStart(4, "0")}` : `${Math.floor(Math.ceil(t) / 60)}:${String(Math.ceil(t) % 60).padStart(2, "0")}`;
 const team = (names, side) => names.filter((_, i) => engine.TEAM[i] === side).join(" & ");
-export const badge = (g) => h("i.badge." + g, { title: GRADES[g][0], "aria-label": GRADES[g][0] }, GRADES[g][1]);
+export const badge = (g) => h("i.badge." + g, { title: GRADES[g][0], "aria-label": GRADES[g][0] }, GRADES[g][2] ? icon(GRADES[g][2]) : GRADES[g][1]);
 
 export class ReviewScreen {
   constructor(el, { onclose, sound }) {
@@ -50,20 +49,20 @@ export class ReviewScreen {
   }
 
   column(b) {
-    const view = new BoardView(), bottom = engine.TEAM[b * 2] === this.side ? 0 : 1, milk = tube();
+    const view = new BoardView(), bottom = engine.TEAM[b * 2] === this.side ? 0 : 1, meter = gauge();
     view.orient(bottom === 1);
     const marks = h("div.over");
     view.el.append(marks);
     const bars = [1 - bottom, bottom].map((c) => {
       const name = this.r.game.names[b * 2 + c];
-      return h("div.bar", null, h("div.ava", { innerHTML: coaster(name) }), h("div.who", null, h("b", null, name), h("small", null, c ? "Black" : "White")),
+      return h("div.bar", null, h("span.disc", null, h("span.pc." + (c ? "bP" : "wP"))), h("div.who", null, h("b", null, name), h("small", null, c ? "Black" : "White")),
         h("div.pocket", null, TYPES.map((t) => h("div.slot", null, h("div.pc." + (c ? "b" : "w") + t), h("i")))), h("div.time"));
     });
-    return { b, view, bottom, milk, marks, bars, el: h("div.col.evals", null, bars[0], h("div.with", null, milk, view.el), bars[1], h("div.flow", null, `Board ${b + 1}`)) };
+    return { b, view, bottom, meter, marks, bars, el: h("div.col.evals", null, bars[0], h("div.with", null, meter, view.el), bars[1], h("div.flow", null, `Board ${b + 1}`)) };
   }
   build() {
     const g = this.r.game, w = g.result.winner, n = this.r.steps.length;
-    const key = (label, name, go) => h("button", { "aria-label": name, title: name, onclick: go }, label);
+    const key = (label, name, go) => h("button", { "aria-label": name, title: name, onclick: go }, icon(label));
     this.wait = h("div.wait", { "data-hold": "" });
     this.graph = h("div.graph", { onpointerdown: (e) => { const r = this.graph.getBoundingClientRect(); this.go(Math.round((e.clientX - r.left) / r.width * n)); } });
     this.note = h("div.note", { role: "status" }); this.nav = h("nav"); this.body = h("div.body");
@@ -71,9 +70,9 @@ export class ReviewScreen {
     this.el.replaceChildren(h("div.plates" + (this.cols.length > 2 ? ".three" : ""), null, this.cols.map((c) => c.el)),
       h("div.ticket", null,
         h("div.top", null, h("h2", null, "Game review"), h("p", null, (w === null ? "Draw " : `${team(g.names, w)} won `) + REASON[g.result.reason]),
-          h("button.x", { "aria-label": "Close the review", onclick: () => this.close() }, "×")),
+          h("button.x", { "aria-label": "Close the review", onclick: () => this.close() }, icon("close"))),
         this.wait, this.graph, this.note,
-        h("div.keys", null, key("⏮", "First move", () => this.go(0)), key("◀", "Back", () => this.go(this.at - 1)), key("▶", "Forward", () => this.go(this.at + 1)), key("⏭", "Last move", () => this.go(n))),
+        h("div.keys", null, key("first", "First move", () => this.go(0)), key("back", "Back", () => this.go(this.at - 1)), key("next", "Forward", () => this.go(this.at + 1)), key("last", "Last move", () => this.go(n))),
         this.nav, this.body,
         h("p.credit", null, "Analysis by Fairy-Stockfish 1.1.12, free software (GPL-3.0). ", engine.CREDIT.map(([t, url], i) => [i ? " · " : "", h("a", { href: url, target: "_blank", rel: "noopener" }, t)]))));
   }
@@ -99,19 +98,19 @@ export class ReviewScreen {
       c.view.fall(step?.san?.endsWith("#") && here ? s.check : null);
       c.el.classList.toggle("here", !!here);
       const known = r.known.get(engine.fen(s, r.rules));
-      c.milk.hidden = !!this.failed;
-      pour(c.milk, known ? forWhite(s, known.pts) : null, known?.line, c.bottom === 1);
+      c.meter.hidden = !!this.failed;
+      setGauge(c.meter, known ? forWhite(s, known.pts) : null, known?.line, c.bottom === 1);
       this.over(c, here && g ? g : null, step, r.frames[i - 1]?.[c.b]);
       c.bars.forEach((bar, k) => {
         const color = k ? c.bottom : 1 - c.bottom;
-        bar.querySelectorAll(".slot").forEach((el, t) => { const n = s.pockets[color][TYPES[t]]; el.classList.toggle("has", n > 0); el.lastChild.textContent = n || ""; });
+        bar.querySelectorAll(".slot").forEach((el, t) => { const n = s.pockets[color][TYPES[t]]; el.classList.toggle("has", n > 0); el.lastChild.textContent = n > 1 ? n : ""; });
         bar.lastChild.textContent = step ? clock(step.clocks[c.b][color]) : "";
         bar.classList.toggle("turn", s.turn === color);
       });
     }
     this.drawNote(step, g);
     this.drawGraph();
-    fill(this.nav, this.tab, () => ["Moves", "Report card"].map((t) => h("button", { "aria-pressed": String(t === this.tab), onclick: () => { this.tab = t; this.draw(); } }, t)));
+    fill(this.nav, this.tab, () => ["Moves", "Summary"].map((t) => h("button", { "aria-pressed": String(t === this.tab), onclick: () => { this.tab = t; this.draw(); } }, t)));
     this.tab === "Moves" ? this.drawMoves() : this.drawReport();
   }
   // The grade on the square, and an arrow or a ghost piece for what was better.
@@ -141,7 +140,7 @@ export class ReviewScreen {
       if (!step) return h("p", null, "The opening position.");
       if (!step.m) return h("p", null, `${name} hands the ${{ P: "pawn", N: "knight", B: "bishop", R: "rook", Q: "queen" }[step.give]} to ${r.game.names[step.to * 2 + ((engine.TEAM[step.seat] + step.to) & 1)]}.`);
       if (this.failed) return [h("b", null, `${name}: ${step.san}`), h("p", null, "This browser can't run Stockfish, so there are no grades. You can still step through the game.")];
-      if (!g) return [h("b", null, `${name}: ${step.san}`), h("p", null, "Still tasting this one.")];
+      if (!g) return [h("b", null, `${name}: ${step.san}`), h("p", null, "Not analysed yet.")];
       return [h("b", null, badge(g.grade), h("span", null, `${step.san} `, h("em", { className: g.grade }, GRADES[g.grade][0]))),
         h("p", null, r.explain(this.at - 1), !g.same && g.bestSan && !["best", "forced", "excellent", "brilliant"].includes(g.grade) && [" Better was ", h("strong", null, g.bestSan), "."])];
     });
@@ -193,10 +192,9 @@ export class ReviewScreen {
   drawReport() {
     const r = this.r;
     fill(this.body, ["report", r.version, r.done, this.failed], () => {
-      if (this.failed) return h("p", null, "No report card: this browser can't run Stockfish.");
+      if (this.failed) return h("p", null, "No summary: this browser can't run Stockfish.");
       const all = r.players(), order = [this.side, 1 - this.side].flatMap((t) => all.filter((p) => p.team === t));
-      const cell = (p) => h("th" + (p.team === this.side ? "" : ".them"), { title: p.name }, h("div.letter." + letter(p.accuracy)[0], null, letter(p.accuracy)),
-        h("b", null, p.name), h("small", null, p.accuracy === null ? "" : p.accuracy.toFixed(1) + "%"));
+      const cell = (p) => h("th" + (p.team === this.side ? "" : ".them"), { title: p.name }, h("b", null, p.name), h("strong", null, p.accuracy === null ? "–" : p.accuracy.toFixed(1)));
       return [h("table.report", null, h("thead", null, h("tr", null, h("td", null, "Accuracy"), order.map(cell))),
         h("tbody", null, Object.entries(GRADES).map(([k, [name]]) => h("tr." + k, null, h("td", null, badge(k), name), order.map((p) => h("td" + (p.counts[k] ? "" : ".none"), null, p.counts[k])))))),
       h("p.small", null, "Stockfish judges each board on its own, and we add the boards up with what each capture is worth to a teammate. It can't see the clocks or what you said to each other, so take the grades as a good guess.")];

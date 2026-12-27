@@ -1,10 +1,10 @@
-// Live evals for people watching a game: a tube of milk and coffee beside each board.
+// Live evals for people watching a game: a bar beside each board, White's share against Black's.
 import { h } from "/dom.js";
 import * as engine from "/engine.js";
 
-export const tube = () => h("div.milk", { role: "img" }, h("i"), h("b"));
+export const gauge = () => h("div.bar-eval", { role: "img" }, h("i"), h("b"));
 /* white: centipawns for White, or null while unknown. flip: Black at the bottom. */
-export function pour(el, white, line, flip, turn) {
+export function setGauge(el, white, line, flip, turn) {
   el.classList.toggle("flip", flip); el.classList.toggle("idle", white === null);
   const share = white === null ? 50 : Math.max(4, Math.min(96, engine.chance(white)));
   el.firstChild.style.height = share + "%";
@@ -46,7 +46,7 @@ export class Live {
         this.seen[b] = { key: this.at, looks: looks[b] + 1, line, state, pts: engine.points(line, state) };
         this.told();
       }
-    } catch { this.told(); }        // the engine would not start: the tubes go away
+    } catch { this.told(); }        // the engine would not start: the bars go away
     this.busy = undefined; this.running = false;
   }
 }
