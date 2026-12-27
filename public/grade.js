@@ -59,6 +59,15 @@ function push(p, mv) {
   if (p.promoted.delete(from) || mv[4]) p.promoted.add(to);
   return took;
 }
+// Pieces of one colour a promotion may take: not kings or pawns, nor any whose going opens an attack on a king.
+function stealable(pos, us) {
+  const kings = [[pos.indexOf("K"), 1], [pos.indexOf("k"), 0]], before = kings.map(([k, by]) => attackers(pos, k, by));
+  return [...pos].flatMap((ch, q) => {
+    if (ch === "." || "KkPp".includes(ch) || color(ch) !== us) return [];
+    const then = [...pos]; then[q] = ".";
+    return kings.every(([k, by], i) => attackers(then, k, by).every((a) => before[i].includes(a))) ? [q] : [];
+  });
+}
 // Short notation for an engine move.
 export function san(state, mv) {
   if (mv[1] === "@") return mv;
@@ -185,6 +194,37 @@ export class Review {
   }
   scale(loss) { return loss < .5 ? "best" : loss < 2 ? "excellent" : loss < 5 ? "good" : loss < 10 ? "inaccuracy" : loss < 20 ? "mistake" : "blunder"; }
 
+  /* Stealing. Stockfish thinks a promoted piece comes from nowhere, so the price is worked out here:
+     each piece that could be taken is taken off its board (the owner gets the pawn) and that board is
+     scored again. Returns what each is worth to the promoting player, and the promotions on offer. */
+  async steals(frame, b) {
+    const state = frame[b], us = state.turn, last = us ? 0 : 7, moves = [], loot = [];
+    if (!this.rules.steal) return null;
+    state.pos.split("").forEach((ch, q) => {
+      if (ch !== (us ? "p" : "P") || (q >> 3) !== (us ? 1 : 6)) return;
+      for (const f of [-1, 0, 1]) {
+        const file = (q & 7) + f, to = last * 8 + file;
+        if (file < 0 || file > 7 || (f ? state.pos[to] === "." || color(state.pos[to]) === us : state.pos[to] !== ".")) continue;
+        for (const t of "qrbn") { const mv = NAME(q) + NAME(to) + t; if (!state.banned.includes(mv)) moves.push(mv); }
+      }
+    });
+    if (!moves.length) return null;
+    const from = frame.length === 2 ? [1 - b] : b === 1 ? [0, 2] : [1];
+    await Promise.all(from.flatMap((o) => stealable(frame[o].pos, us).map(async (q) => {
+      const s = frame[o], pockets = s.pockets.map((p) => ({ ...p }));
+      pockets[us].P++;
+      const robbed = { ...s, pockets, pos: s.pos.slice(0, q) + "." + s.pos.slice(q + 1), promoted: s.promoted.filter((p) => p !== q),
+        castling: Object.fromEntries(Object.entries(s.castling).filter(([, home]) => home !== q)) };
+      const [was, now] = await Promise.all([this.look(s, 3), this.look(robbed, 3)]);
+      const mate = !now.line && s.check !== null && s.turn === us;       // it was the last defender
+      const side = s.turn === us ? 1 : -1, before = was.pts * side, then = now.pts * side;
+      // decided: that board was won or lost either way, for the player robbed
+      loot.push({ o, q, type: s.pos[q].toUpperCase(), worth: mate ? Infinity : Math.min(1500, before - then), decided: Math.abs(before) >= 1200 && Math.abs(then) >= 1200 && before * then > 0 ? Math.sign(before) : 0 });
+    })));
+    loot.sort((x, y) => (y.worth > x.worth) - (y.worth < x.worth) || WORTH[y.type] - WORTH[x.type]);
+    return { moves, loot };
+  }
+
   async judge(i) {
     const s = this.steps[i], frame = this.frames[i], state = frame[s.b], after = this.frames[i + 1], us = state.turn, sign = TEAM[s.b * 2 + us] === 0 ? 1 : -1;
     const mv = s.m.slice(0, 5), first = await this.look(state), best = first.line;
@@ -197,19 +237,41 @@ export class Review {
     if (!mine) return { ...out, grade: "good", loss: 0 };
     const pays = async (line) => this.parcel(frame, s.b, this.swaps(state, line.pv));
     const worth = await pays(mine), other = same ? worth : await pays(best);
-    // Promoting by taking a piece also hurts the player it came from.
-    let theft = 0;
-    if (s.m.length > 5) {
-      const o = s.m.length > 7 ? +s.m[7] : 1 - s.b;
-      theft = sign * (forTeam0(o, after[o], (await this.look(after[o])).pts) - forTeam0(o, frame[o], (await this.look(frame[o])).pts));
+    const thieving = await this.steals(frame, s.b);
+    if (thieving) {
+      const g = await this.judgeSteal(out, { s, state, others, mine, worth, best, other, first, mates, pays, ...thieving });
+      if (!g.took && g.loss < 2 && !mates && s.legal > 3) g.grade = await this.special(i, g.grade, g.has, others, state, after[s.b], mv, best, same) || g.grade;
+      return g;
     }
-    const could = chance(others + first.pts + other + (best.move[4] ? theft : 0)), did = mates ? 100 : chance(others + points(mine, state) + worth + theft);
+    const could = chance(others + first.pts + other), did = mates ? 100 : chance(others + points(mine, state) + worth);
     const loss = same || mates ? 0 : Math.max(0, could - did);
     Object.assign(out, { loss, had: could, has: did, best: best.move, bestSan: san(state, best.move), same });
     if (worth > 80 && this.swaps(state, [mv])[us].length) out.sent = [this.swaps(state, [mv])[us][0], worth];
     let grade = this.scale(loss);
     if (loss < 2 && !mates && s.legal > 3) grade = await this.special(i, grade, did, others, state, after[s.b], mv, best, same) || grade;
     return { ...out, grade };
+  }
+  /* A move made when a pawn could promote. Every promotion, with the best piece to take for it, is weighed
+     against the move played and the best move that isn't a promotion. */
+  async judgeSteal(out, { s, state, others, mine, worth, best, other, first, mates, pays, moves, loot }) {
+    const mv = s.m.slice(0, 5), source = s.m.length > 7 ? +s.m[7] : 1 - s.b;
+    const took = s.m.length > 5 ? loot.find((l) => l.o === source && l.q === INDEX(s.m.slice(5, 7))) : null;
+    const played = points(mine, state) + worth, alone = async (move) => (await engine.search(state, this.rules, this.nodes(.7), { only: move }))[0];
+    const options = await Promise.all(moves.map(async (move) => {
+      const prize = loot.find((l) => l.type === move[4].toUpperCase()), line = move === mv ? mine : prize && await alone(move);
+      return prize && line && { move, prize, score: move === mv ? played : points(line, state) + await pays(line) };
+    }));
+    if (!best.move[4]) options.push({ move: best.move, score: first.pts + other });
+    else if (mv[4]) {
+      const plain = (await engine.search(state, this.rules, this.nodes(2), { lines: moves.length + 1 })).find((l) => !l.move[4]), line = plain && await alone(plain.move);
+      if (line) options.push({ move: line.move, score: points(line, state) + await pays(line) });
+    }
+    const total = (x) => chance(others + x.score + (x.prize ? x.prize.worth : 0));
+    const did = mates ? 100 : total({ score: played, prize: took }), top = options.filter(Boolean).reduce((a, x) => !a || total(x) > total(a) ? x : a, null);
+    const loss = mates || !top ? 0 : Math.max(0, total(top) - did), same = !top || !loss || top.move === mv;
+    if (worth > 80 && this.swaps(state, [mv])[state.turn].length) out.sent = [this.swaps(state, [mv])[state.turn][0], worth];
+    return { ...out, grade: this.scale(loss), loss, had: did + loss, has: did, same, best: same ? mv : top.move, bestSan: same ? null : san(state, top.move),
+      took, better: loss >= 2 ? top.prize || null : null };
   }
   /* Brilliant: a sound sacrifice a quick look misses. Great: the only good move, and not an obvious one. */
   async special(i, grade, did, others, state, then, mv, best, same) {
@@ -236,6 +298,19 @@ export class Review {
       return { name, seat, team: TEAM[seat], counts, accuracy, moves: mine.length };
     });
   }
+  // What a steal cost the player it was taken from, and what would have been a better one.
+  robbery(g, s) {
+    const piece = (l) => `the ${WORD[l.type]} on ${NAME(l.q)} of board ${l.o + 1}`;
+    let say = "";
+    if (g.took) {
+      const { worth, o, type, decided } = g.took, who = this.game.names[o * 2 + (s.m[3] === "8" ? 0 : 1)];
+      say = worth === Infinity ? ` Taking the ${WORD[type]} leaves ${who} checkmated.`
+        : decided ? ` ${who} was already ${decided > 0 ? "winning" : "lost"} on board ${o + 1}, and losing the ${WORD[type]} doesn't change that.` : worth < -30 ? ` Losing the ${WORD[type]} actually helps ${who}, who gets the pawn to drop.`
+        : ` Losing the ${WORD[type]} costs ${who} ${worth < 30 ? "almost nothing" : `about ${(worth / 100).toFixed(1)}`} on board ${o + 1}.`;
+    }
+    if (g.better) say += g.same ? ` Better was to take ${piece(g.better)}.` : ` Better was ${g.bestSan}, taking ${piece(g.better)}.`;
+    return say;
+  }
   explain(i) {
     const g = this.grades[i], s = this.steps[i];
     if (!g) return "";
@@ -251,7 +326,7 @@ export class Review {
       inaccuracy: `A little off. It cost ${cost}% of the winning chances.`, mistake: `This cost ${cost}% of the winning chances.`, blunder: `This threw away ${cost}% of the winning chances.`,
     }[g.grade];
     if (s.san.endsWith("#")) return "Checkmate.";
-    return say + (g.sent ? ` The ${WORD[g.sent[0]]} it sends is worth about +${(g.sent[1] / 100).toFixed(1)} on board ${then.length > 1 ? "1 or 3" : then[0] + 1}.` : "");
+    return say + (g.sent ? ` The ${WORD[g.sent[0]]} it sends is worth about +${(g.sent[1] / 100).toFixed(1)} on board ${then.length > 1 ? "1 or 3" : then[0] + 1}.` : "") + this.robbery(g, s);
   }
 }
 // Positions per search, each time round. Going deeper takes much longer and barely changes the grades.

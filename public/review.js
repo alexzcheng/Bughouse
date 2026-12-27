@@ -94,6 +94,7 @@ export class ReviewScreen {
       for (const q of s.last || []) if (q !== null) marks.push([q, "hl"]);
       if (s.check !== null) marks.push([s.check, "chk"]);
       if (s.stolen !== null) marks.push([s.stolen, "stolen"]);
+      if (g?.better?.o === c.b) marks.push([g.better.q, "take"]);
       c.view.setMarks(marks);
       c.view.fall(step?.san?.endsWith("#") && here ? s.check : null);
       c.el.classList.toggle("here", !!here);
@@ -145,7 +146,7 @@ export class ReviewScreen {
       if (this.failed) return [h("b", null, `${name}: ${step.san}`), h("p", null, "This browser can't run Stockfish, so there are no grades. You can still step through the game.")];
       if (!g) return [h("b", null, `${name}: ${step.san}`), h("p", null, "Not analysed yet.")];
       return [h("b", null, badge(g.grade), h("span", null, `${step.san} `, h("em", { className: g.grade }, GRADES[g.grade][0]))),
-        h("p", null, r.explain(this.at - 1), !g.same && g.bestSan && !["best", "forced", "excellent", "brilliant"].includes(g.grade) && [" Better was ", h("strong", null, g.bestSan), "."])];
+        h("p", null, r.explain(this.at - 1), !g.same && g.bestSan && !g.better && !["best", "forced", "excellent", "brilliant"].includes(g.grade) && [" Better was ", h("strong", null, g.bestSan), "."])];
     });
   }
   drawGraph() {
