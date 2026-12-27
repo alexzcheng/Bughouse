@@ -11,6 +11,8 @@ from .rotation import order_losers, plan
 from .rules import STANDARD, THREE_BOARDS, describe
 
 INTERMISSION = 10.0     # seconds between games
+READING = 180.0         # how much longer a game waits for someone reading a review
+KEPT_GAMES = 10         # finished games a room keeps for review
 REFILL = 5.0            # countdown once a short-handed table fills up
 AWAY_GRACE = 30.0       # a dropped connection keeps its place this long
 MAX_PEOPLE = 40
@@ -28,6 +30,8 @@ class Player:
         self.connected = True
         self.away_since = None
         self.sit_out = False
+        self.reading = False        # has a game review open
+        self.ready = False          # wants the next game now
         self.wins = self.losses = self.streak = 0
         self.sits = 0               # games spent waiting, ever
         self.last_color = None
@@ -44,6 +48,7 @@ class Table:
         self.losers = set()
         self.streak = 0
         self.next_at = 0.0
+        self.latest = 0.0           # nobody reading a review can hold the next game beyond this
         self.number = 0
 
 
@@ -65,6 +70,7 @@ class Room:
         self.dirty = True
         self.log = []               # system lines for the chat; server drains it
         self.empty_since = None
+        self.games = []             # finished games, newest last
 
     # -- helpers -----------------------------------------------------------
     def can_play(self, pid):
@@ -129,6 +135,7 @@ class Room:
     def set_connected(self, pid, on, now):
         p = self.players[pid]
         p.connected = on
+        p.reading = p.ready = False
         p.away_since = None if on else now
         self.dirty = True
 
@@ -167,6 +174,44 @@ class Room:
             self.queue.remove(pid)
             self._enqueue(pid, now)
         self.dirty = True
+
+    def set_reading(self, pid, on, now):
+        """A game waits a while for its players to finish reading a review."""
+        p = self.players[pid]
+        if p.reading == on:
+            return
+        p.reading = on
+        p.ready = p.ready and not on
+        for t in self.tables:
+            if not on and t.state == "break" and now >= t.next_at:
+                t.next_at = now + REFILL
+        self.dirty = True
+
+    def set_ready(self, pid, on, now):
+        """Skip the break: the next game starts once everyone in it has asked to."""
+        p = self.players[pid]
+        p.ready = on
+        if on:
+            self.set_reading(pid, False, now)
+        self.dirty = True
+        self.manage(now)
+
+    def all_ready(self, line):
+        people = [p for p in sum(line, []) if not self.is_bot(p)]
+        return bool(people) and all(self.players[p].ready for p in people)
+
+    def start_now(self, now):
+        """Host option: stop waiting for whoever is reading."""
+        for p in self.players.values():
+            p.reading = False
+        for t in self.tables:
+            if t.state == "break":
+                t.next_at = now + 3
+        self.dirty = True
+
+    def readers(self, line):
+        """Who among the next players has a review open."""
+        return [p for p in sum(line, []) if self.players[p].reading] if line else []
 
     # -- lobby -------------------------------------------------------------
     def take_seat(self, pid, seat, now):
@@ -237,6 +282,7 @@ class Room:
             self.announced = house
         for i, pid in enumerate(seats):
             self.players[pid].last_color = i % 2
+            self.players[pid].reading = self.players[pid].ready = False
             if pid in self.queue:
                 self.queue.remove(pid)
         self.dirty = True
@@ -289,6 +335,11 @@ class Room:
             self._enqueue(pid, now)
         t.state = "break"
         t.next_at = now + INTERMISSION
+        t.latest = t.next_at + READING
+        if t.game.record:
+            self.games = self.games[1 - KEPT_GAMES:] + [{
+                "id": f"{t.id}-{t.number}", "seats": list(t.seats), "names": [self.players[p].name for p in t.seats],
+                "rules": t.game.rules, "result": res, "opening": t.game.opening, "record": t.game.record}]
         self.dirty = True
 
     def _open_tables(self):
@@ -327,7 +378,7 @@ class Room:
                 elif t.state == "short":
                     t.state, t.next_at = "break", now + REFILL
                     self.dirty = True
-                elif now >= t.next_at:
+                elif self.all_ready(line) or now >= t.next_at and (now >= t.latest or not self.readers(line)):
                     team, challengers = line
                     for c in t.champs:
                         if c not in team:   # away, sitting out, or a bot giving way
@@ -378,7 +429,7 @@ class Room:
         t, seat = self.seat_of(pid)
         if t and t.state == "live":
             t.game.check_flags(now)
-            t.game.give(seat, piece, board)
+            t.game.give(seat, piece, board, now)
             self.dirty = True       # also on failure, so the client snaps back
 
     def resign(self, pid, now):
@@ -420,11 +471,16 @@ class Room:
                 "streak": t.streak, "number": t.number,
                 "nextIn": max(0, round((t.next_at - now) * 1000)) if t.state == "break" else None,
                 "next": nexts.get(t.id),
+                "reading": self.readers(nexts.get(t.id)) if t.state == "break" and now < t.latest else [],
+                "ready": [p for p in sum(nexts.get(t.id) or [], []) if self.players[p].ready] if t.state == "break" else [],
+                "holdIn": max(0, round((t.latest - now) * 1000)),
                 "game": t.game.snapshot(now, seat) if t.game else None,
             })
         return {
             "code": self.code, "public": self.public, "tc": self.tc, "boards": self.boards,
             "rules": self.rules, "running": self.running,
+            "games": [{"id": g["id"], "names": g["names"], "result": g["result"],
+                       "moves": sum("m" in e for e in g["record"])} for g in reversed(self.games)],
             "host": self.host, "you": viewer, "queue": waiting, "tables": tables,
             "players": {p.id: {"name": p.name, "bot": p.bot, "on": p.connected, "sitOut": p.sit_out,
                                "wins": p.wins, "losses": p.losses, "streak": p.streak}

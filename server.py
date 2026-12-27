@@ -2,6 +2,7 @@
 """Bughouse server. Standard library only:  python3 server.py [--port 8000]"""
 import argparse
 import asyncio
+import gzip
 import json
 import os
 import random
@@ -9,6 +10,7 @@ import re
 import secrets
 import socket
 import time
+from functools import lru_cache
 from pathlib import Path
 
 from bughouse import bot
@@ -18,7 +20,11 @@ from bughouse.ws import Closed, WebSocket, accept_key
 
 PUBLIC = Path(__file__).resolve().parent / "public"
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
-         ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml"}
+         ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml",
+         ".wasm": "application/wasm", ".txt": "text/plain; charset=utf-8"}
+# The analysis engine runs in the browser on shared memory, which browsers only
+# allow on pages that send these two headers.
+ISOLATED = "Cross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Embedder-Policy: require-corp\r\n"
 CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ"       # no I, L or O
 MAX_ROOMS = 500
 EMPTY_ROOM_TTL = 120
@@ -84,7 +90,7 @@ async def bot_move(live, table, seat, key):
             game = table.game
             live.room.move(table.seats[seat], mv, now())
             if game.chooses(seat):
-                bot.give_all(game, seat)
+                bot.give_all(game, seat, now())
             live.flush()
         elif not mv:
             await asyncio.sleep(0.5)        # waiting on the partner for a blocker
@@ -195,6 +201,17 @@ def handle(live, player, msg):
         room.give(pid, msg.get("piece"), msg.get("board"), t)
     elif kind == "seat" and isinstance(msg.get("seat"), int):
         room.take_seat(pid, msg["seat"], t)
+    elif kind == "review":
+        ws = live.socks.get(pid)
+        game = next((g for g in room.games if g["id"] == msg.get("id")), None)
+        if ws and game:
+            ws.send(json.dumps({"t": "review", "game": game}, separators=(",", ":")))
+    elif kind == "reading":
+        room.set_reading(pid, bool(msg.get("on")), t)
+    elif kind == "ready":
+        room.set_ready(pid, bool(msg.get("on")), t)
+    elif kind == "startnow" and host:
+        room.start_now(t)
     elif kind == "resign":
         room.resign(pid, t)
     elif kind == "draw":
@@ -276,6 +293,12 @@ async def client(ws):
 
 
 # -- http ---------------------------------------------------------------------
+@lru_cache
+def engine_file(name):
+    """The engine never changes under its versioned folder, so compress it once."""
+    return gzip.compress((PUBLIC / name).read_bytes(), 9)
+
+
 async def on_connection(reader, writer):
     global connections
     connections += 1
@@ -297,7 +320,7 @@ async def on_connection(reader, writer):
             await client(WebSocket(reader, writer))
             return
 
-        status, ctype, body = "404 Not Found", "text/plain", b"Not found"
+        status, ctype, body, extra = "404 Not Found", "text/plain", b"Not found", "Cache-Control: no-cache\r\n"
         if method not in ("GET", "HEAD"):
             status, body = "405 Method Not Allowed", b"Method not allowed"
         elif path == "/" or re.fullmatch(r"/r/[A-Za-z]{1,8}", path):
@@ -305,8 +328,15 @@ async def on_connection(reader, writer):
         elif re.fullmatch(r"/[\w-]+\.(css|js|svg)", path) and (PUBLIC / path[1:]).is_file():
             f = PUBLIC / path[1:]
             status, ctype, body = "200 OK", TYPES[f.suffix], f.read_bytes()
+        elif re.fullmatch(r"/fairy-stockfish-[\d.]+/[A-Za-z][A-Za-z.]*", path) and (PUBLIC / path[1:]).is_file():
+            f = PUBLIC / path[1:]
+            status, ctype, extra = "200 OK", TYPES.get(f.suffix, "text/plain"), "Cache-Control: public, max-age=31536000, immutable\r\nVary: Accept-Encoding\r\n"
+            if "gzip" in headers.get("accept-encoding", ""):
+                body, extra = await asyncio.to_thread(engine_file, path[1:]), extra + "Content-Encoding: gzip\r\n"
+            else:
+                body = f.read_bytes()
         writer.write((f"HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {len(body)}\r\n"
-                      "Cache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\n"
+                      f"{extra}{ISOLATED}X-Content-Type-Options: nosniff\r\n"
                       "Connection: close\r\n\r\n").encode() + (b"" if method == "HEAD" else body))
         await writer.drain()
     except (asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError,

@@ -6,6 +6,10 @@ import { toss, deliver, swing, passWindow, still } from "/motion.js";
 import { neon, coaster, jukebox, interior, COIL } from "/art.js";
 import { kitchen, call } from "/kitchen.js";
 import * as music from "/music.js";
+import { h, fill } from "/dom.js";
+import { Live, tube, pour, forWhite } from "/live.js";
+import { ReviewScreen } from "/review.js";
+import * as engine from "/engine.js";
 
 const $ = (id) => document.getElementById(id);
 document.documentElement.style.setProperty("--coil", `url("data:image/svg+xml,${encodeURIComponent(COIL)}")`);
@@ -28,29 +32,8 @@ const store = (area, k, v) => {
 };
 
 // Personal display choices, kept in this browser.
-const prefs = { dots: true, bell: true, tiles: "red", pieces: "counter", ...JSON.parse(store(localStorage, "prefs") || "{}") };
+const prefs = { dots: true, bell: true, evals: true, tiles: "red", pieces: "counter", ...JSON.parse(store(localStorage, "prefs") || "{}") };
 
-// h("div.a.b", {onclick, ...}, child, child)
-function h(spec, props, ...kids) {
-  const [tag, ...cls] = spec.split(".");
-  const el = document.createElement(tag || "div");
-  if (cls.length) el.className = cls.join(" ");
-  for (const [k, v] of Object.entries(props || {})) {
-    if (v === undefined || v === null || v === false) continue;
-    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
-    else if (k in el && k !== "list") el[k] = v;
-    else el.setAttribute(k, v === true ? "" : v);
-  }
-  el.append(...kids.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false));
-  return el;
-}
-// Rebuild a container only when what it shows has changed.
-function fill(el, key, build) {
-  key = JSON.stringify(key);
-  if (el._key === key) return;
-  el._key = key;
-  el.replaceChildren(...[build()].flat().filter(Boolean));
-}
 function toast(text) {
   $("toast").textContent = text; $("toast").hidden = false;
   clearTimeout(toast.t); toast.t = setTimeout(() => { $("toast").hidden = true; }, 2600);
@@ -94,14 +77,22 @@ function receive(m) {
     const prev = S;
     S = m.s; recvAt = performance.now();
     react(prev);
+    // Your next game comes first; the review keeps what it has worked out.
+    if (review.open && isSeated()) { review.close(); toast("Your game is on. The review is saved under Games."); }
     render();
+  } else if (m.t === "review") {
+    if (!S || isSeated()) return;
+    $("room").hidden = true;
+    review.show(m.game, code + m.game.id, S.you);
+    send({ t: "reading", on: true });
   } else if (m.t === "joined") {
     code = m.room; homeError = "";
     store(sessionStorage, "token:" + code, m.token);
     if (roomInPath() !== code) history.pushState(null, "", "/r/" + code);
     chat.length = 0; chat.push(...m.chat);
     feedDirty();
-    $("home").hidden = true; $("room").hidden = false;
+    $("home").hidden = true; $("room").hidden = review.open;
+    if (review.open) send({ t: "reading", on: true });
   } else if (m.t === "chat") {
     chat.push(m);
     if (chat.length > 120) chat.shift();
@@ -121,7 +112,7 @@ function receive(m) {
   }
 }
 function exitRoom(clearPath) {
-  S = null; code = null; act.reset(); $("dialog").close();
+  S = null; code = null; review.close(); act.reset(); $("dialog").close();
   if (clearPath) history.pushState(null, "", "/");
   showHome(); send({ t: "rooms" });
 }
@@ -129,6 +120,10 @@ addEventListener("popstate", () => location.reload());
 setInterval(() => { if (!$("home").hidden && !document.hidden) send({ t: "rooms" }); }, 4000);
 
 // ---- home -------------------------------------------------------------------
+const review = new ReviewScreen($("review"), {
+  onclose: () => { send({ t: "reading", on: false }); $("room").hidden = !S; if (S) render(); },
+  sound: (san) => play(/[+#]/.test(san) ? "check" : san.includes("x") ? "capture" : san.includes("@") ? "drop" : "move"),
+});
 const homeUI = { boards: 2, tc: "3+0", public: true };
 function showHome() {
   $("room").hidden = true; $("home").hidden = false;
@@ -226,9 +221,9 @@ const ui = { table: null, tab: "Chat", team: true, moves: 0, dismissed: null, re
 const cols = [0, 1, 2].map((i) => {
   const view = new BoardView();
   const bars = [h("div"), h("div")];
-  const overlay = h("div"), steal = h("div.steal", { hidden: true, role: "status" }, "Take a piece"), flow = h("div.flow");
+  const milk = tube(), overlay = h("div"), steal = h("div.steal", { hidden: true, role: "status" }, "Take a piece"), flow = h("div.flow");
   view.el.append(overlay, steal);
-  return { view, bars, overlay, steal, flow, el: h("div.col." + (i ? "two" : "one"), null, bars[0], view.el, bars[1], flow) };
+  return { view, bars, milk, overlay, steal, flow, el: h("div.col." + (i ? "two" : "one"), null, bars[0], h("div.with", null, milk, view.el), bars[1], flow) };
 });
 // A taken piece is thrown to the reserve of whoever gets it. The boards say what was taken as
 // they are redrawn; the throws start once every bar is up to date (serve).
@@ -256,7 +251,7 @@ const sayForm = h("form.say", { onsubmit: (e) => {
   if (sayInput.value.trim()) send({ t: "chat", text: sayInput.value, team: ui.team && isSeated() });
   sayInput.value = "";
 } }, teamBtn, sayInput, h("button", { type: "submit" }, "Send"));
-const feed = h("div.feed", null, feedNav, feedBody, sayForm), side = h("div.side", null, card, feed, foot);
+const feed = h("div.feed", null, feedNav, feedBody, sayForm), odds = h("div.odds", { hidden: true }), side = h("div.side", null, card, odds, feed, foot);
 $("room").append(cols[0].el, h("div.pair", null, cols[1].el, cols[2].el), side);
 
 // ---- reading the state ------------------------------------------------------
@@ -303,6 +298,32 @@ function clockText(ms) {
   if (ms < 20000) return `0:${(Math.floor(ms / 100) / 10).toFixed(1).padStart(4, "0")}`;
   const s = Math.ceil(ms / 1000);
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+// ---- live evals, for people watching ----------------------------------------
+const watching = () => {
+  if (!S || !prefs.evals || review.open || $("room").hidden || isSeated() || !engine.usable()) return null;
+  const t = viewTable();
+  return t.game && t.state === "live" ? { id: S.code + t.id + "/" + t.number, rules: t.game.rules, boards: t.game.boards } : null;
+};
+const live = new Live(() => (document.hidden ? null : watching()), () => renderEvals());
+document.addEventListener("visibilitychange", () => live.poke());
+function renderEvals() {
+  const g = watching();
+  live.poke();
+  let sum = 0, all = !!g;
+  cols.forEach((col, i) => {
+    col.el.classList.toggle("evals", !!g); col.milk.hidden = !g;
+    if (!g || !layout[i]) return;
+    const { b, bottom } = layout[i], got = live.read(b);
+    pour(col.milk, got && forWhite(got.state, got.pts), got?.line, bottom === 1);
+    if (got) sum += engine.forTeam0(b, got.state, got.pts); else all = false;
+  });
+  odds.hidden = !g;
+  if (!g) return;
+  const t = viewTable(), one = all ? Math.max(1, Math.min(99, Math.round(engine.chance(sum)))) : null, pair = (k) => names(t.seats.filter((_, i) => TEAM[i] === k));
+  fill(odds, [t.seats, S.players, one], () => [h("div", null, h("span", null, pair(0)), h("span", null, pair(1))),
+    h("div.meter", { role: "img", "aria-label": one === null ? "Working out who is winning" : `${pair(0)} have a ${one}% chance of winning` }, h("i", { style: `width:${one ?? 50}%` }), h("b", null, one === null ? "" : one + "%"), h("b", null, one === null ? "" : 100 - one + "%"))]);
 }
 
 // ---- playing: select, drag, drop, premove -----------------------------------
@@ -653,6 +674,7 @@ function render() {
   });
   signals.hidden = !playing || t.state !== "live";
   placeKitchen(!lobby);
+  renderEvals();
   renderOverlay(t, seat);
   renderCard(t, seat);
   renderFeed(t, seat);
@@ -688,7 +710,7 @@ function renderBar(el, t, b, c, mine, hatch) {
     g && h("div.pocket", null, TYPES.map((k) => mine
       ? h("button.slot.mine", { "aria-label": `Drop a ${WORD[k]}`, onpointerdown: (e) => act.pocketDown(e, k) }, h("div.pc." + color + k), h("i"))
       : h("div.slot", null, h("div.pc." + color + k), h("i")))),
-    g && h("div.clock." + color), g && hatch && passWindow()]);
+    g && h("div.clock." + color), g && hatch && !el.classList.contains("small") && passWindow()]);
   if (!bd) return;
   el.querySelectorAll(".slot").forEach((s, i) => {
     const n = bd.pockets[c][TYPES[i]], had = +(s.dataset.n ?? n);
@@ -739,13 +761,14 @@ function bill(t, team) {
     h("li.sum", null, h("span", null, "Total"), h("b", null, `$${sent + dropped + checks}.00`)));
 }
 
+const gameId = (t) => t.id + "-" + t.number;
 const REASON = { checkmate: "by checkmate", timeout: "on time", resignation: "by resignation", abandonment: "because a player left", repetition: "by repetition", agreement: "by agreement" };
 function renderOverlay(t, seat) {
   const box = cols[0].overlay, g = t.game, key = t.id + "/" + t.number;
   const between = t.state === "break" || t.state === "short";
   if (t.state === "live" && g.startsIn - elapsed() > 0) return fill(box, "count", () => h("div.big", null, h("span", null, "Order up!"), h("b", { id: "big" })));
   if (!between || ui.dismissed === key) return fill(box, null, () => []);
-  fill(box, [key, t.state, t.next, S.host, seat, S.tables.length, S.players], () => {
+  fill(box, [key, t.state, t.next, t.reading, t.ready, S.games.length, S.host, seat, S.tables.length, S.players], () => {
     const r = g?.result, won = r && seat >= 0 && r.winner === TEAM[seat];
     const winners = r && r.winner !== null ? t.seats.filter((_, i) => TEAM[i] === r.winner) : [];
     const title = !r ? `Table ${t.id} is opening` : r.winner === null ? "Draw" : seat < 0 ? `${names(winners)} win` : won ? "You won!" : "You lost";
@@ -754,8 +777,11 @@ function renderOverlay(t, seat) {
     const youText = !canPlay(S.you) ? "You're sitting out" : next?.[0].includes(S.you) && r ? (r.winner !== null || S.queue.length ? "You stay on" : "You play again")
       : inNext ? "You're up next" : S.tables.some((o) => o.next?.flat().includes(S.you)) ? "You're up next at another table"
         : spot >= 0 && next ? (spot < S.boards ? "You play the game after this one" : `You're number ${spot + 1} in line`) : null;
+    const ready = t.ready.includes(S.you), people = (next?.flat() || []).filter((p) => P(p) && !P(p).bot).length;
     const missing = S.boards * 2 - Object.keys(S.players).filter(canPlay).length;
-    return h("div.result", { onpointerdown: (e) => e.stopPropagation() },
+    const again = box.printed === key;      // it prints once per game, not on every update
+    box.printed = key;
+    return h("div.result" + (again ? ".again" : ""), { onpointerdown: (e) => e.stopPropagation() },
       h("div.top" + (won ? ".won" : ""), null, r && h("p", null, "Check, please"), h("h2", null, title), r && h("p", null, REASON[r.reason] + (r.board !== null && r.board !== undefined && seat >= 0 ? (r.board === seat >> 1 ? " on your board" : trio() ? ` on ${partnerName(t, seat, r.board)}'s board` : " on your partner's board") : ""))),
       h("button.x", { "aria-label": "Close", onclick: () => { ui.dismissed = key; render(); } }, "×"),
       h("div.roll", null, h("div.in", null,
@@ -764,7 +790,10 @@ function renderOverlay(t, seat) {
           h("div.count", { "data-count": "Next game in " })]
           : h("div", null, missing > 0 ? `Waiting for ${missing} more ${missing === 1 ? "player" : "players"}` : "Waiting for another table to finish"),
         youText && h("div.you", null, youText),
-        isHost() && h("div.row", null, !next && missing > 0 && h("button.btn.small", { onclick: () => send({ t: "bot" }) }, "Hire a bot"),
+        h("div.row.after", null, r && S.games.some((o) => o.id === gameId(t)) && h("button.btn.small.look", { onclick: () => send({ t: "review", id: gameId(t) }) }, "Review the game"),
+          inNext && h("button.btn.small.skip", { "aria-pressed": String(ready), title: people > 1 ? "The game starts once everyone playing is ready" : "", onclick: () => send({ t: "ready", on: !ready }) }, ready ? `Ready (${t.ready.length} of ${people})` : "Next game")),
+        inNext && !ready && t.ready.length > 0 && h("div", null, `${names(t.ready)} ${t.ready.length > 1 ? "are" : "is"} ready to play`),
+        isHost() && h("div.row", null, t.reading.length > 0 && h("button.btn.small", { onclick: () => send({ t: "startnow" }) }, "Don't wait"), !next && missing > 0 && h("button.btn.small", { onclick: () => send({ t: "bot" }) }, "Hire a bot"),
           !S.tables.some((o) => o.state === "live") && h("button.btn.small", { onclick: () => send({ t: "lobby" }) }, "Change teams")))));
   });
 }
@@ -820,7 +849,7 @@ const mate = () => trio() ? "Team" : "Partner";
 let feedVersion = 0;
 const feedDirty = () => { feedVersion++; if (S) render(); };
 function renderFeed(t, seat) {
-  fill(feedNav, ui.tab, () => ["Chat", "Moves", "Players"].map((n) => h("button", { "aria-pressed": String(n === ui.tab), onclick: () => { ui.tab = n; render(); } }, n)));
+  fill(feedNav, ui.tab, () => ["Chat", "Moves", "Players", "Games"].map((n) => h("button", { "aria-pressed": String(n === ui.tab), onclick: () => { ui.tab = n; render(); } }, n)));
   sayForm.hidden = ui.tab !== "Chat";
   const seated = isSeated();
   teamBtn.hidden = !seated;
@@ -842,6 +871,11 @@ function renderFeed(t, seat) {
       for (let k = 0; k < mv.length; k += 2) rows.push(h("span", null, k / 2 + 1), h(k === mv.length - 1 ? "b.new" : "b", null, mv[k]), h(k + 1 === mv.length - 1 ? "b.new" : "b", null, mv[k + 1] || ""));
       return h("section", null, !trio() && h("h3", null, seat >= 0 ? (i ? "Partner" : "You") : `Board ${b + 1}`), h("div.moves", null, rows));
     }))] : h("div.quiet", null, "No moves yet."));
+  else if (ui.tab === "Games") fill(feedBody, ["games", S.games, seated], () => S.games.length
+    ? S.games.map((g) => { const side = (k) => g.names.filter((_, i) => TEAM[i] === k).join(" & "), w = g.result.winner; return h("div.past", null,
+      h("div", null, h("b", null, w === null ? `${side(0)} and ${side(1)} drew` : `${side(w)} beat ${side(1 - w)}`), h("small", null, `${REASON[g.result.reason]}, ${g.moves} moves`)),
+      h("button.btn.small", { disabled: seated, title: seated ? "You can review games between games" : "", onclick: () => send({ t: "review", id: g.id }) }, "Review")); })
+    : h("div.quiet", null, "Finished games show up here, ready to review."));
   else fill(feedBody, ["players", S.players, S.host, S.tables.map((o) => [o.state, o.seats])], () => Object.entries(S.players)
     .sort(([, a], [, b]) => b.wins - a.wins || a.losses - b.losses)
     .map(([id, p]) => h("div.person", null, avatar(p, id),
@@ -883,6 +917,11 @@ function flaps(el, text) {
   el.shown = text;
   return el;
 }
+// The review says how long the next game will wait.
+setInterval(() => {
+  const el = review.open && S && document.querySelector("[data-hold]"), t = el && S.tables.find((o) => o.reading.includes(S.you));
+  if (el) el.textContent = t ? `Your next game waits up to ${clockText(Math.max(20000, t.holdIn - elapsed()))} while you read.` : "";
+}, 500);
 function tickClocks() {
   if (!S || $("room").hidden) return;
   const t = S.tables.find((o) => o.id === ui.table), g = t?.game;
@@ -904,8 +943,10 @@ function tickClocks() {
     if (n <= 0) render();
     else if (big.textContent !== String(n)) { big.textContent = n; play("tick"); }
   }
-  if (t?.nextIn !== null && t) for (const el of document.querySelectorAll("[data-count]"))
-    el.textContent = el.dataset.count + Math.max(0, Math.ceil((t.nextIn - elapsed()) / 1000));
+  if (t?.nextIn !== null && t) for (const el of document.querySelectorAll("[data-count]")) {
+    const left = Math.ceil((t.nextIn - elapsed()) / 1000);
+    el.textContent = left > 0 || !t.reading.length ? el.dataset.count + Math.max(0, left) : t.reading.includes(S.you) ? "Waiting for you" : `${names(t.reading)} ${t.reading.length > 1 ? "are" : "is"} reading the review`;
+  }
 }
 setInterval(tickClocks, 80);
 
@@ -928,9 +969,11 @@ function renderSettings() {
       h("div.toggle", null, h("span", null, "Pieces"), h("div.seg.tiles", { role: "group", "aria-label": "Pieces" }, [["counter", "Off the counter"], ["standard", "Standard"]].map(([k, name]) =>
         h("button", { type: "button", "aria-pressed": String(prefs.pieces === k), onclick: () => { prefs.pieces = k; savePrefs(); showPieces(); renderSettings(); } }, name)))),
       toggle("Show legal moves", "Dots show where a selected piece can go.", prefs.dots, (on) => { prefs.dots = on; savePrefs(); if (S) render(); renderSettings(); }),
+      toggle("Live evals", engine.usable() ? "Shows who's winning while you watch a game. Never while you play." : "This browser can't run Stockfish.", prefs.evals && engine.usable(), (on) => { prefs.evals = on; savePrefs(); if (S) render(); renderSettings(); }, !engine.usable()),
       toggle("Sound", "Moves, captures, checks and messages.", !isMuted(), () => { $("mute").click(); renderSettings(); }),
       toggle("Order bell", "Dings when a piece comes through the pass.", prefs.bell, (on) => { prefs.bell = on; savePrefs(); if (on) play("bell"); renderSettings(); }, isMuted()),
-      h("button.btn.small", { onclick: () => { dialog.close(); openJukebox(); } }, "Open the jukebox"))]);
+      h("button.btn.small", { onclick: () => { dialog.close(); openJukebox(); } }, "Open the jukebox"),
+      h("p.credit", null, "Evals and reviews by Fairy-Stockfish 1.1.12, free software (GPL-3.0). ", engine.CREDIT.map(([t, url], i) => [i ? " · " : "", h("a", { href: url, target: "_blank", rel: "noopener" }, t)])))]);
 }
 $("settings").onclick = openSettings;
 

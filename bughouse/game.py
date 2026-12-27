@@ -37,6 +37,9 @@ class Game:
         self.seen = [{b.key(): 1} for b in self.boards]
         self.draw_votes = set()
         self.result = None                  # {winner: 0 | 1 | None, reason, board}
+        self.opening = [self.state(b) for b in range(boards)]
+        self.noted = list(self.opening)     # each board as the record last had it
+        self.record = []                    # for the review: every move and hand-over, see note()
 
     def link(self):
         """Promotions take from opponents, who play our colour one board over: the
@@ -62,7 +65,7 @@ class Game:
             return (b + 1) % 3
         return None if b == 1 else 1
 
-    def give(self, seat, piece, board):
+    def give(self, seat, piece, board, now=0.0):
         """A middle player hands a captured piece to a side board, at any time."""
         held = self.held[TEAM[seat]]
         if (self.result or not self.chooses(seat) or piece not in held
@@ -70,6 +73,7 @@ class Game:
             return False
         held.remove(piece)
         self.boards[board].pockets[color_on(TEAM[seat], board)][piece] += 1
+        self.note({"give": piece, "seat": seat, "to": board}, now)
         return True
 
     def remaining(self, board, color, now):
@@ -107,8 +111,17 @@ class Game:
         board = self.boards[b]
         if self.result or now < self.started_at or board.turn != color:
             return False
-        if mv not in board.legal_moves():
+        legal = board.legal_moves()
+        if mv not in legal:
             return False
+        self.play(seat, mv, now)
+        self.note({"b": b, "m": mv, "san": self.moves[b][-1], "legal": len(legal)}, now)
+        return True
+
+    def play(self, seat, mv, now):
+        """Play a move already known to be legal."""
+        b, color = divmod(seat, 2)
+        board = self.boards[b]
         san = board.san(mv)
         self.clocks[b][color] = self.remaining(b, color, now) + self.inc
         self.turn_since[b] = now
@@ -128,18 +141,17 @@ class Game:
         if board.is_checkmate():
             self.moves[b].append(san + "#")
             self.finish(TEAM[seat], "checkmate", b, now)
-            return True
+            return
         # Taking a defender can leave the opponent next door mated.
         if len(mv) > 5 and robbed.turn == color and robbed.is_checkmate():
             self.moves[b].append(san)
             self.finish(TEAM[seat], "checkmate", source, now)
-            return True
+            return
         self.moves[b].append(san + ("+" if board.checkers() else ""))
         key = board.key()
         self.seen[b][key] = self.seen[b].get(key, 0) + 1
         if self.seen[b][key] >= 3:
             self.finish(None, "repetition", b, now)
-        return True
 
     def resign(self, seat, now, reason="resignation"):
         self.check_flags(now)
@@ -150,20 +162,36 @@ class Game:
         if len(self.draw_votes) == 2 * len(self.boards):
             self.finish(None, "agreement", None, now)
 
+    def state(self, b):
+        """Everything there is to know about one board's position."""
+        board = self.boards[b]
+        ep = board.ep if board.ep is not None and board._ep_possible() else None
+        return {"pos": "".join(board.b),
+                "turn": board.turn,
+                "last": list(board.last) if board.last else None,
+                "check": board.king(board.turn) if board.checkers() else None,
+                "pockets": [dict(p) for p in board.pockets],
+                "stolen": board.stolen,
+                "promoted": sorted(board.promoted),
+                "castling": {flag: board.rook_home[flag] for flag in sorted(board.castling)},
+                "ep": ep,
+                "banned": board.banned()}
+
+    def note(self, event, now):
+        """Add to the record, with the boards it changed as they are now."""
+        before, self.noted = self.noted, [self.state(b) for b in range(len(self.boards))]
+        self.record.append({**event, "at": round(now - self.started_at, 1),
+                            "clocks": [[round(self.remaining(b, c, now), 1) for c in (0, 1)]
+                                       for b in range(len(self.boards))],
+                            "set": {b: s for b, s in enumerate(self.noted) if s != before[b]}})
+
     def snapshot(self, now, seat=None):
         boards = []
         for b, board in enumerate(self.boards):
-            ch = board.checkers()
             boards.append({
-                "pos": "".join(board.b),
-                "turn": board.turn,
-                "last": list(board.last) if board.last else None,
-                "check": board.king(board.turn) if ch else None,
+                **self.state(b),
                 # nothing to play (not mate): waiting on the partner for a piece
                 "stuck": self.result is None and not board.legal_moves(),
-                "pockets": board.pockets,
-                "stolen": board.stolen,
-                "promoted": sorted(board.promoted),
                 "clocks": [round(self.remaining(b, c, now) * 1000) for c in (0, 1)],
                 "moves": self.moves[b],
             })

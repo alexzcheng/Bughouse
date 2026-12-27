@@ -89,11 +89,11 @@ def choose(board, rng=random):
     return scored[0][1]
 
 
-def give_all(game, seat):
+def give_all(game, seat, now=0.0):
     """A middle-board bot hands its captures to the partner with less in hand."""
     team = TEAM[seat]
     for piece in list(game.held[team]):
-        game.give(seat, piece, _needier(game, team))
+        game.give(seat, piece, _needier(game, team), now)
 
 
 def _needier(game, team):

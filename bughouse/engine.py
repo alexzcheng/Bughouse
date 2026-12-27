@@ -411,6 +411,30 @@ class Board:
         held = [t for t, n in self.pockets[self.turn].items() if n > 0]
         return not any(self.can_drop_on(t, s) for s in self.block_squares(ch) for t in held)
 
+    def banned(self):
+        """Moves ordinary bughouse allows here but this board's rules do not: drop
+        mates, and promotions with no such piece to take. For the analysis engine."""
+        out = []
+        if self.rules["steal"] and self.others:
+            pawn, last, up = ("P", 7, 8) if self.turn == WHITE else ("p", 0, -8)
+            free = None
+            for s in range(64):
+                if self.b[s] != pawn or (s + up) // 8 != last:
+                    continue
+                if free is None:
+                    free = {m[0] for m in self._promotions()}
+                to = [s + up] * (self.b[s + up] == ".") + [
+                    d for d in PAWN_ATT[self.turn][s] if self.b[d] != "." and color_of(self.b[d]) != self.turn]
+                out += [NAMES[s] + NAMES[d] + t for d in to if self._safe(s, d) for t in "qrbn" if t not in free]
+        if not self.rules["dropMate"]:
+            checking = self._checking_squares()
+            free = [t for t, n in self.pockets[self.turn].items() if n > 0]
+            ch = self.checkers()
+            block = self.block_squares(ch) if ch else None
+            out += [m for t in free for s in sorted(checking[t]) if self.b[s] == "." and self.can_drop_on(t, s) and (block is None or s in block)
+                    for m in [t + "@" + NAMES[s]] if self._drop_mates(m, checking)]
+        return out
+
     # -- making moves ------------------------------------------------------
     def push(self, move):
         """Play a legal move here. Returns the captured piece type ('P'..'Q') or None.

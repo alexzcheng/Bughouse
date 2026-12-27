@@ -12,6 +12,23 @@ Open http://localhost:8000, create a room, and share the invite link. People on 
 can use the second address the server prints. `--port` changes the port; `--host 127.0.0.1` keeps
 the server private to this computer.
 
+## Live evals and game review
+
+People watching a game see an eval beside each board and the two teams' overall chances. Players
+don't see them during their own game. When a game ends, "Review the game" on the result card (or
+the Games tab) steps through every board together and grades each move from Brilliant to Blunder,
+with an accuracy score for each player. The next game waits up to three minutes for a player who is
+reading; the host can choose not to wait. "Next game" skips the break once everyone playing next has pressed it. A room keeps its last 10 games, in memory.
+
+The analysis is [Fairy-Stockfish](https://github.com/fairy-stockfish/fairy-stockfish.wasm/tree/1.1.12)
+1.1.12, unmodified, in `public/fairy-stockfish-1.1.12`. It is free software under the GPL-3.0; its
+licence and authors are in the same folder. It runs in each viewer's browser, not on the server, and
+needs https (or localhost) and a recent browser. Elsewhere the evals are hidden.
+
+It judges one board at a time. The site adds the boards together and estimates what each capture is
+worth to the teammate who gets it. It doesn't know about clocks or stealing a piece to promote, so
+the grades are a good guess, not a verdict.
+
 ## Playing over the internet
 
 `render.yaml` sets this up on [Render](https://render.com): push the project to a GitHub repository,
